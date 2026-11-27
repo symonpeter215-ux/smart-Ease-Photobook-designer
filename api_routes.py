@@ -1923,6 +1923,18 @@ def _auth_response(user_id: str, email: str, name: str, auth_provider: str, conn
         user.update(extra)
     return {"success": True, "token": create_session(user_id, email), "user": user, "license": license_info}
 
+_FAKE_EMAIL_TLDS = {"test", "invalid", "local", "localhost", "example"}
+_FAKE_EMAIL_DOMAINS = {"example.com", "example.org", "example.net"}
+
+
+def is_fake_email(email: str) -> bool:
+    """Addresses that can never receive mail (reserved test domains), used by probes and scripts."""
+    domain = email.rsplit("@", 1)[-1].strip().rstrip(".").lower()
+    if "." not in domain:
+        return True
+    return domain in _FAKE_EMAIL_DOMAINS or domain.rsplit(".", 1)[-1] in _FAKE_EMAIL_TLDS
+
+
 @router.post("/auth/register")
 async def register_auth_user(payload: Dict[str, Any] = Body(...)):
     full_name = (payload.get("fullName") or payload.get("full_name") or payload.get("name") or "").strip()
@@ -1932,7 +1944,7 @@ async def register_auth_user(payload: Dict[str, Any] = Body(...)):
 
     if not full_name:
         raise HTTPException(status_code=400, detail="Please enter your full name.")
-    if not email or "@" not in email:
+    if not email or "@" not in email or is_fake_email(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")

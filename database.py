@@ -300,7 +300,7 @@ def seed_initial_packages(conn: sqlite3.Connection):
 # The 8 sample customers that seed_initial_data used to create (Rafia Pictures, Sarah Jenkins, ...).
 DEMO_USER_IDS = [f"USR-1000{i}" for i in range(1, 9)]
 # Test accounts created by mistake on the live server (.local addresses can't be real customers).
-TEST_ACCOUNT_EMAILS = ["customer@test.local", "admin@test.local"]
+TEST_ACCOUNT_EMAILS = ["customer@test.local", "admin@test.local", "pentest-probe-9f2k1@invalid.domain.test"]
 
 
 def _purge_user_ids(conn: sqlite3.Connection) -> List[str]:
