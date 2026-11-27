@@ -754,6 +754,7 @@ async function openUserDetail(userId) {
         </table>
       </div>
 
+      <div id="mudDevices" style="margin-bottom:20px;"></div>
       <div id="mudLoginHistory" style="margin-bottom:20px;"></div>
       <h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff;">Payment Transaction History</h4>
       <div class="table-responsive" style="margin-bottom:20px;">
@@ -1439,11 +1440,55 @@ async function loadUserLoginHistory(userId) {
   }
 }
 
-// Hook login history into the customer profile modal
+// Computers the account is used on (two-computer limit), with a button to free a slot.
+async function loadUserDevices(userId) {
+  const box = document.getElementById('mudDevices');
+  if (!box) return;
+  try {
+    const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/devices`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const rows = data.devices || [];
+    const active = rows.filter(d => !d.stale).length;
+    box.innerHTML = `
+      <h4 style="font-size:0.9rem; margin-bottom:4px; color:#fff;">Computers (${active} of ${data.max} in use)</h4>
+      <div class="text-muted" style="font-size:0.8rem; margin-bottom:8px;">The account works on ${data.max} computers. A computer unused for ${data.staleDays} days, or signed out, frees its slot. Website and School Sync sign-ins don't count.</div>
+      <div class="table-responsive"><table class="data-table">
+        <thead><tr><th>Computer</th><th>Last app</th><th>First used</th><th>Last used</th><th></th></tr></thead>
+        <tbody>${rows.length ? rows.map(d => `
+          <tr style="${d.stale ? 'opacity:0.55;' : ''}">
+            <td><code>${escapeHtml(d.device_name || d.device_key)}</code>${d.stale ? ' <span class="badge badge-neutral">Not counted (unused)</span>' : ''}</td>
+            <td>${escapeHtml(d.last_product || '-')}</td>
+            <td>${escapeHtml(String(d.first_seen || '-').slice(0, 16).replace('T', ' '))}</td>
+            <td>${escapeHtml(String(d.last_seen || '-').slice(0, 16).replace('T', ' '))}</td>
+            <td><button class="btn btn-secondary btn-sm" data-remove-device="${escapeHtml(d.device_key)}">Remove</button></td>
+          </tr>`).join('') : '<tr><td colspan="5" class="text-center text-muted">No computers recorded yet</td></tr>'}
+        </tbody></table></div>`;
+    box.querySelectorAll('[data-remove-device]').forEach(btn => btn.addEventListener('click', async () => {
+      const device = btn.dataset.removeDevice;
+      if (!confirm(`Remove "${device}" from this account? The customer can then sign in on another computer.`)) return;
+      try {
+        const r = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/devices/remove`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device })
+        });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not remove the computer');
+        showToast('Computer removed.', 'success');
+        loadUserDevices(userId);
+      } catch (e) {
+        showToast(e.message, 'error');
+      }
+    }));
+  } catch (e) {
+    box.innerHTML = '';
+  }
+}
+
+// Hook login history and computers into the customer profile modal
 if (typeof openUserDetail === 'function') {
   const _origOpenUserDetail = openUserDetail;
   openUserDetail = async function (userId) {
     await _origOpenUserDetail(userId);
+    loadUserDevices(userId);
     loadUserLoginHistory(userId);
   };
 }

@@ -33,6 +33,10 @@ from security import (
     require_user, require_admin, create_session, delete_session, delete_user_sessions,
     verify_livepay_signature, livepay_create_card_checkout, livepay_transaction_status,
 )
+from devices import (
+    check_device, require_device, tag_session, release_session_device, list_devices, remove_device,
+    MAX_DEVICES, STALE_DAYS,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -2057,6 +2061,13 @@ async def login_auth_user(payload: Dict[str, Any] = Body(...)):
     user_id = user_record.get("id") or user_record.get("_id")
     now_iso = datetime.now(timezone.utc).isoformat()
 
+    # Two-computer limit: refuse a third computer before any session is created.
+    login_device = payload.get("deviceHostname") or payload.get("device_hostname")
+    device_msg = check_device(user_id, email, login_device, payload.get("product"))
+    if device_msg:
+        conn.close()
+        return {"success": False, "error": device_msg, "deviceLimit": True}
+
     try:
         with conn:
             conn.execute("UPDATE users SET last_seen = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, user_id))
@@ -2097,7 +2108,9 @@ async def login_auth_user(payload: Dict[str, Any] = Body(...)):
 
     display_name = user_record.get("full_name") or user_record.get("name") or email.split("@")[0].capitalize()
     try:
-        return _auth_response(user_id, email, display_name, auth_prov, conn)
+        resp = _auth_response(user_id, email, display_name, auth_prov, conn)
+        tag_session(resp.get("token"), login_device)
+        return resp
     finally:
         conn.close()
 
@@ -2559,6 +2572,13 @@ async def google_auth_user(payload: Dict[str, Any] = Body(...)):
             except Exception as me:
                 print(f"[MongoDB] Error creating Google user: {me}")
 
+    # Two-computer limit (the website signs in as 'WebPortal', which doesn't count).
+    login_device = payload.get("deviceHostname") or payload.get("device_hostname")
+    device_msg = check_device(user_id, email, login_device, source_app)
+    if device_msg:
+        conn.close()
+        return {"success": False, "error": device_msg, "deviceLimit": True}
+
     sub_info = get_user_subscription_info(user_id, email, conn)
 
     # Record Google login and dispatch security alert
@@ -2588,7 +2608,9 @@ async def google_auth_user(payload: Dict[str, Any] = Body(...)):
         print(f"[GoogleLoginSecurity] Log error: {log_e}")
 
     try:
-        return _auth_response(user_id, email, name, "google", conn, {"avatarUrl": avatar_url})
+        resp = _auth_response(user_id, email, name, "google", conn, {"avatarUrl": avatar_url})
+        tag_session(resp.get("token"), login_device)
+        return resp
     finally:
         conn.close()
 
@@ -2598,6 +2620,9 @@ async def auth_me(product: str = Query(default="photobook"), device: Optional[st
                   user: Dict[str, Any] = Depends(require_user)):
     """Current account and license. The desktop apps call this on start-up and periodically,
     which also marks the customer as online in the admin console."""
+    # Two-computer limit: a computer over the limit is signed out here (401).
+    require_device(user, device, product)
+    tag_session(user.get("_session_token"), device)
     product = normalize_product(product)
     try:
         record_presence_heartbeat(account_id=user["smart_ease_account_id"], product=product,
@@ -2756,8 +2781,28 @@ async def admin_reset_password(user_id: str, payload: Dict[str, Any] = Body(defa
 
 @router.post("/auth/logout")
 async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
+    # Signing out frees this computer's slot in the two-computer limit.
+    try:
+        release_session_device(user["id"], user["_session_token"])
+    except Exception as e:
+        print(f"[Devices] release on logout failed: {e}")
     delete_session(user["_session_token"])
     return {"success": True}
+
+
+@router.get("/users/{user_id}/devices", dependencies=ADMIN)
+async def admin_list_devices(user_id: str):
+    """Computers this account is used on (the two-computer limit), most recent first."""
+    return {"max": MAX_DEVICES, "staleDays": STALE_DAYS, "devices": list_devices(user_id, include_stale=True)}
+
+
+@router.post("/users/{user_id}/devices/remove", dependencies=ADMIN)
+async def admin_remove_device(user_id: str, payload: Dict[str, Any] = Body(...)):
+    """Frees one of the account's computer slots so the customer can sign in on another computer."""
+    device = payload.get("device") or ""
+    if not device:
+        raise HTTPException(status_code=400, detail="Which computer should be removed?")
+    return {"success": remove_device(user_id, device)}
 
 
 # ==========================================
