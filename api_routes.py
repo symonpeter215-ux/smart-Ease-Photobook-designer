@@ -1946,8 +1946,8 @@ async def register_auth_user(payload: Dict[str, Any] = Body(...)):
         raise HTTPException(status_code=400, detail="Please enter your full name.")
     if not email or "@" not in email or is_fake_email(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
 
     db = get_mongo_db()
     if db is not None:
@@ -2023,13 +2023,66 @@ async def register_auth_user(payload: Dict[str, Any] = Body(...)):
     finally:
         conn.close()
 
+# ---- Sign-in guessing limit ----
+# Wrong passwords are counted per email and per network address over 15 minutes. Past the limit,
+# sign-in is refused (429) until the oldest wrong try is 15 minutes old. Kept in memory: a server
+# restart clears it, which is fine for slowing down password guessing.
+import time as _time
+
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_MAX_FAILS_PER_EMAIL = 8
+_LOGIN_MAX_FAILS_PER_IP = 30
+_login_fails: Dict[str, List[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for") or ""
+    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    return ip or "unknown"
+
+
+def _recent_fails(key: str) -> List[float]:
+    now = _time.time()
+    recent = [t for t in _login_fails.get(key, []) if now - t < _LOGIN_WINDOW_SECONDS]
+    if recent:
+        _login_fails[key] = recent
+    else:
+        _login_fails.pop(key, None)
+    return recent
+
+
+def _login_guard(email: str, ip: str):
+    for key, limit in ((f"e:{email}", _LOGIN_MAX_FAILS_PER_EMAIL), (f"ip:{ip}", _LOGIN_MAX_FAILS_PER_IP)):
+        recent = _recent_fails(key)
+        if len(recent) >= limit:
+            minutes = int((_LOGIN_WINDOW_SECONDS - (_time.time() - recent[0])) // 60) + 1
+            raise HTTPException(status_code=429, detail=(
+                f"Too many wrong sign-in attempts. Please wait {minutes} minute{'s' if minutes != 1 else ''} "
+                "and try again, or use 'Forgot password'."))
+
+
+def _login_failed(email: str, ip: str):
+    if len(_login_fails) > 50000:  # keep memory bounded under a flood
+        for key in list(_login_fails):
+            _recent_fails(key)
+    now = _time.time()
+    for key in (f"e:{email}", f"ip:{ip}"):
+        _login_fails.setdefault(key, []).append(now)
+
+
+def _login_ok(email: str):
+    _login_fails.pop(f"e:{email}", None)
+
+
 @router.post("/auth/login")
-async def login_auth_user(payload: Dict[str, Any] = Body(...)):
+async def login_auth_user(request: Request, payload: Dict[str, Any] = Body(...)):
     email = (payload.get("email") or "").strip().lower()
     password = payload.get("password") or ""
 
     if not email or not password:
         raise HTTPException(status_code=400, detail="Please enter both email and password.")
+    login_ip = _client_ip(request)
+    _login_guard(email, login_ip)
 
     user_record = None
     db = get_mongo_db()
@@ -2051,6 +2104,7 @@ async def login_auth_user(payload: Dict[str, Any] = Body(...)):
 
     if not user_record:
         conn.close()
+        _login_failed(email, login_ip)
         return {"success": False, "error": "Wrong email address. No account was found with this email — please check the spelling of your email or create an account."}
 
     auth_prov = user_record.get("auth_provider", "email")
@@ -2064,11 +2118,13 @@ async def login_auth_user(payload: Dict[str, Any] = Body(...)):
         conn.close()
         return {"success": False, "error": "Account password not set or corrupted. Please sign in with Google or reset password."}
 
-    import hashlib
+    import hashlib, hmac
     expected_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(stored_salt), 100000).hex()
-    if expected_hash != stored_hash:
+    if not hmac.compare_digest(expected_hash, stored_hash):
         conn.close()
+        _login_failed(email, login_ip)
         return {"success": False, "error": "Incorrect password. Please try again."}
+    _login_ok(email)
 
     user_id = user_record.get("id") or user_record.get("_id")
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -2747,8 +2803,8 @@ async def auth_reset_password(payload: Dict[str, Any] = Body(...)):
     email = (payload.get("email") or "").strip().lower()
     code = str(payload.get("code") or "").strip()
     password = payload.get("password") or payload.get("newPassword") or ""
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
     bad_code = HTTPException(status_code=400, detail="That code is not correct or has expired. Please request a new code.")
     conn = get_db_connection()
     try:
@@ -2777,9 +2833,9 @@ async def auth_reset_password(payload: Dict[str, Any] = Body(...)):
 async def admin_reset_password(user_id: str, payload: Dict[str, Any] = Body(default={})):
     """Admin sets a temporary password for a customer who forgot theirs (works without email set up)."""
     import secrets
-    password = (payload.get("password") or "").strip() or f"SE-{secrets.token_hex(3).upper()}"
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    password = (payload.get("password") or "").strip() or f"SE-{secrets.token_hex(4).upper()}"
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
     conn = get_db_connection()
     try:
         row = conn.execute("SELECT id, email FROM users WHERE id = ?", (user_id,)).fetchone()

@@ -691,8 +691,8 @@ async function openUserDetail(userId) {
           <input id="passDays" type="number" min="1" max="3650" value="30" class="text-input" style="width:90px;" title="Days of access">
           <span class="text-hint">days</span>
           <button class="btn btn-primary btn-sm" onclick="giveUserPass('${escapeHtml(u.id)}')">Give pass</button>
-          <button class="btn btn-danger btn-sm" onclick="endUserPass('${escapeHtml(u.id)}', '${escapeHtml(u.full_name)}')" ${activePass.length ? '' : 'disabled'}>End pass</button>
-          <button class="btn btn-secondary btn-sm" onclick="resetUserPassword('${escapeHtml(u.id)}', '${escapeHtml(u.full_name)}')" title="Give a forgotten-password customer a temporary password">Reset password</button>
+          <button class="btn btn-danger btn-sm" onclick="endUserPass('${escapeHtml(u.id)}')" ${activePass.length ? '' : 'disabled'}>End pass</button>
+          <button class="btn btn-secondary btn-sm" onclick="resetUserPassword('${escapeHtml(u.id)}')" title="Give a forgotten-password customer a temporary password">Reset password</button>
         </div>
       </div>
       <div class="user-detail-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-bottom: 20px;">
@@ -844,7 +844,15 @@ async function giveUserPass(userId) {
   }
 }
 
-async function endUserPass(userId, name) {
+// Customer names are never put inside onclick="..." (a crafted name could break out and run script);
+// buttons pass only the server-made id and the name is looked up here.
+function customerNameById(userId) {
+  const u = (state.users || []).find(x => x.id === userId);
+  return (u && (u.full_name || u.email)) || 'this customer';
+}
+
+async function endUserPass(userId) {
+  const name = customerNameById(userId);
   if (!confirm(`End ${name}'s pass now? Their app will lock the next time it goes online.`)) return;
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/end-pass`, { method: 'POST' });
@@ -858,7 +866,8 @@ async function endUserPass(userId, name) {
   }
 }
 
-async function resetUserPassword(userId, name) {
+async function resetUserPassword(userId) {
+  const name = customerNameById(userId);
   if (!confirm(`Give ${name} a new temporary password? Their old password stops working and they are signed out on every device.`)) return;
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/reset-password`, {
