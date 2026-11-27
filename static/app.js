@@ -116,7 +116,11 @@ const state = {
   chartMonth: new Date().getMonth() + 1,
   dailyDate: new Date().toISOString().split('T')[0],
   monthlyMonth: new Date().toISOString().substring(0, 7),
-  users: [],
+  users: [],         // Customers tab (after search)
+  allUsers: [],      // everyone, for the Dashboard
+  txns: [],          // all payments, for the Dashboard
+  logins: [],        // recent sign-ins
+  detailUser: null,  // customer open in the customer window
   packages: [],
   subscriptions: [],
   transactions: []
@@ -136,6 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadDashboardData();
   loadGmailStatus();
   loadReleaseMailStatus();
+  if (window._gmailResult.connected || window._gmailResult.error) switchTab('settings');
   if (window._gmailResult.connected) showToast(`Gmail connected: ${escapeHtml(window._gmailResult.connected)}. Reset codes now go out from it.`, 'success');
   if (window._gmailResult.error) showToast(escapeHtml(window._gmailResult.error), 'error');
 });
@@ -309,163 +314,278 @@ function switchTab(tabId) {
   else if (tabId === 'packages') loadPackagesData();
   else if (tabId === 'subscriptions') loadSubscriptionsData();
   else if (tabId === 'revenue') loadRevenueData();
+  else if (tabId === 'settings') { loadGmailStatus(); loadReleaseMailStatus(); }
 }
 
 // ==========================================
 // 1. DASHBOARD & REVENUE CHART
 // ==========================================
+// ---- Plain, local display helpers (times in Uganda, short app names, plan status) ----
+const UG_TZ = 'Africa/Kampala';
+const LIVE_STATUSES = ['Active', 'Expiring Soon', 'Lifetime'];
+
+function byId(id) { return document.getElementById(id); }
+function setText(id, value) { const el = byId(id); if (el) el.textContent = value; }
+
+function parseServerTime(ts) {
+  if (!ts) return null;
+  let s = String(ts).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) s += 'T00:00:00';
+  s = s.replace(' ', 'T');
+  if (!/(Z|[+-]\d{2}:?\d{2})$/.test(s)) s += 'Z';  // the server stores UTC
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function ugDay(d) { return d.toLocaleDateString('en-CA', { timeZone: UG_TZ }); }
+
+function isTodayUG(ts) {
+  const d = parseServerTime(ts);
+  return !!d && ugDay(d) === ugDay(new Date());
+}
+
+// "Today 14:53", "Yesterday 09:10", "26 Nov 14:53"
+function fmtWhen(ts) {
+  const d = parseServerTime(ts);
+  if (!d) return ts ? String(ts) : '-';
+  const time = d.toLocaleTimeString('en-GB', { timeZone: UG_TZ, hour: '2-digit', minute: '2-digit' });
+  const now = new Date();
+  if (ugDay(d) === ugDay(now)) return `Today ${time}`;
+  if (ugDay(d) === ugDay(new Date(now.getTime() - 86400000))) return `Yesterday ${time}`;
+  const opts = { timeZone: UG_TZ, day: 'numeric', month: 'short' };
+  if (d.getUTCFullYear() !== now.getUTCFullYear()) opts.year = 'numeric';
+  return `${d.toLocaleDateString('en-GB', opts)} ${time}`;
+}
+
+// "26 Nov 2026"
+function fmtDate(ts) {
+  const d = parseServerTime(ts);
+  if (!d) return ts ? String(ts).slice(0, 10) : '-';
+  return d.toLocaleDateString('en-GB', { timeZone: UG_TZ, day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function appShort(name) {
+  const v = String(name || '').toLowerCase();
+  if (!v) return '';
+  if (v.includes('admin')) return 'Admin console';
+  if (v.includes('photobook')) return 'Photobook';
+  if (v.includes('select')) return 'Ease Select';
+  if (v.includes('retouch')) return 'Retouch';
+  if (v.includes('school')) return 'School Sync';
+  if (v.includes('download')) return 'Ease Download';
+  if (v.includes('ease sync') || v === 'ease_sync') return 'Ease Sync';
+  if (v.includes('web')) return 'Website';
+  return String(name);
+}
+
+function livePlans(u) {
+  return (u.user_subscriptions || []).filter(s => LIVE_STATUSES.includes(s.status) && s.payment_status === 'Verified');
+}
+
+// One plain answer per customer: which plan, when it ends, and a status.
+function planSummary(u) {
+  const live = livePlans(u);
+  const subs = u.user_subscriptions || [];
+  if (live.length) {
+    const lifetime = live.some(s => s.status === 'Lifetime' || !s.expiry_date);
+    const ends = lifetime ? null : live.map(s => String(s.expiry_date)).sort().slice(-1)[0];
+    return {
+      names: [...new Set(live.map(s => s.product_or_package || 'Plan'))].join(' + '),
+      ends, lifetime,
+      status: live.every(s => s.status === 'Expiring Soon') ? 'soon' : 'active'
+    };
+  }
+  if (subs.length) {
+    return {
+      names: subs[0].product_or_package || 'Plan',
+      ends: subs[0].expiry_date, lifetime: false,
+      status: subs[0].payment_status === 'Pending' ? 'pending' : 'ended'
+    };
+  }
+  return { names: 'No plan', ends: null, lifetime: false, status: 'none' };
+}
+
+function planStatusBadge(status) {
+  return {
+    active: '<span class="badge badge-active">Active</span>',
+    soon: '<span class="badge badge-warning">Ends soon</span>',
+    ended: '<span class="badge badge-danger">Ended</span>',
+    pending: '<span class="badge badge-warning">Payment not finished</span>',
+    none: '<span class="badge badge-neutral">No plan</span>'
+  }[status] || '<span class="badge badge-neutral">-</span>';
+}
+
+// Rows with data-user open that customer (ids only; names never go into attributes or code).
+function openCustomerOnClick(container) {
+  if (!container || container._customerClicks) return;
+  container._customerClicks = true;
+  container.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-user]');
+    if (row && row.dataset.user) openUserDetail(row.dataset.user);
+  });
+}
+
 function initDashboard() {
-  const btnPrev = document.getElementById('btnPrevMonth');
-  const btnNext = document.getElementById('btnNextMonth');
-  const btnViewAll = document.getElementById('btnViewAllTxns');
+  byId('btnPrevMonth')?.addEventListener('click', () => {
+    state.chartMonth -= 1;
+    if (state.chartMonth < 1) { state.chartMonth = 12; state.chartYear -= 1; }
+    loadRevenueChart();
+  });
+  byId('btnNextMonth')?.addEventListener('click', () => {
+    state.chartMonth += 1;
+    if (state.chartMonth > 12) { state.chartMonth = 1; state.chartYear += 1; }
+    loadRevenueChart();
+  });
+  byId('btnViewAllTxns')?.addEventListener('click', () => switchTab('revenue'));
 
-  if (btnPrev) {
-    btnPrev.addEventListener('click', () => {
-      state.chartMonth -= 1;
-      if (state.chartMonth < 1) {
-        state.chartMonth = 12;
-        state.chartYear -= 1;
-      }
-      loadRevenueChart();
-    });
-  }
-
-  if (btnNext) {
-    btnNext.addEventListener('click', () => {
-      state.chartMonth += 1;
-      if (state.chartMonth > 12) {
-        state.chartMonth = 1;
-        state.chartYear += 1;
-      }
-      loadRevenueChart();
-    });
-  }
-
-  if (btnViewAll) {
-    btnViewAll.addEventListener('click', () => {
-      switchTab('revenue');
-    });
-  }
-
-  // App Breakdown Chip Quick Filters (Both Apps vs Independent)
-  const setupChip = (id, filterVal) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener('click', () => {
-        switchTab('users');
-        const sel = document.getElementById('filterSubModel');
-        if (sel) {
-          sel.value = filterVal;
-          loadUsersData();
-        }
-      });
+  // The 4 numbers open the matching list.
+  document.querySelectorAll('[data-go]').forEach(card => card.addEventListener('click', () => {
+    const [tab, show] = card.dataset.go.split(':');
+    if (tab === 'users') {
+      const sel = byId('filterShow');
+      if (sel) sel.value = show || 'all';
     }
-  };
+    switchTab(tab);
+  }));
 
-  setupChip('chipFilterBoth', 'both');
-  setupChip('chipFilterPb', 'independent_photobook');
-  setupChip('chipFilterEs', 'independent_ease_select');
-  setupChip('chipFilterDual', 'both_independent');
-  setupChip('btnGoToUsersBoth', 'both');
-
-  // Live Presence Quick Filters (Online vs Uses Offline)
-  const setupPresenceChip = (id, filterVal) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener('click', () => {
-        switchTab('users');
-        const sel = document.getElementById('filterConnection');
-        if (sel) {
-          sel.value = filterVal;
-          loadUsersData();
-        }
-      });
-    }
-  };
-
-  setupPresenceChip('chipPresenceOnline', 'online');
-  setupPresenceChip('chipPresenceOffline', 'offline');
-  setupPresenceChip('chipPresenceRecent', 'all');
-  setupPresenceChip('btnGoToUsersOnline', 'online');
+  openCustomerOnClick(byId('attentionList'));
+  openCustomerOnClick(byId('activityBody'));
 }
 
 async function loadDashboardData() {
   try {
-    const res = await fetch('/api/v1/dashboard/metrics');
-    if (!res.ok) throw new Error('Failed to fetch dashboard metrics');
-    const data = await res.json();
+    const [mRes, uRes, tRes] = await Promise.all([
+      fetch('/api/v1/dashboard/metrics'),
+      fetch('/api/v1/users'),
+      fetch('/api/v1/transactions')
+    ]);
+    if (!mRes.ok) throw new Error('Failed to fetch dashboard metrics');
+    const m = await mRes.json();
+    if (uRes.ok) state.allUsers = await uRes.json();
+    if (tRes.ok) state.txns = await tRes.json();
 
-    // Summary Cards
-    document.getElementById('kpiTotalUsers').textContent = data.total_registered_users;
-    document.getElementById('kpiActiveSubs').textContent = data.active_subscriptions;
-    document.getElementById('kpiExpiringSoon').textContent = data.expiring_soon;
-    document.getElementById('kpiExpiredSubs').textContent = data.expired_subscriptions;
+    const users = state.allUsers || [];
+    const withPlan = users.filter(u => livePlans(u).length);
+    const online = users.filter(u => u.is_online);
+    const newToday = users.filter(u => isTodayUG(u.registered_date));
 
-    document.getElementById('kpiTodayEarnings').textContent = fmtUSD(data.today_earnings);
-    document.getElementById('kpiTodayTxCount').textContent = `${data.today_tx_count} verified payments today`;
+    setText('kpiTotalUsers', users.length || m.total_registered_users || 0);
+    setText('kpiNewToday', newToday.length ? `${newToday.length} new today` : 'None new today');
+    setText('kpiWithPlan', withPlan.length);
+    setText('kpiOnlineNow', `${online.length} using an app now`);
+    setText('kpiExpiringSoon', users.filter(u => planSummary(u).status === 'soon').length);
+    setText('kpiMonthEarnings', fmtUSD(m.this_month_earnings));
+    setText('kpiTodayEarnings', `Today: ${fmtUSD(m.today_earnings)}`);
 
-    document.getElementById('kpiMonthEarnings').textContent = fmtUSD(data.this_month_earnings);
-    document.getElementById('kpiMonthTxCount').textContent = `${data.this_month_tx_count} verified payments this month`;
-
-    document.getElementById('kpiLifetimeRev').textContent = fmtUSD(data.lifetime_revenue);
-    document.getElementById('kpiLifetimePro').textContent = data.lifetime_pro_users;
-
-    // Live Presence & Connectivity Counts (Who is Online vs Uses Offline)
-    if (data.presence) {
-      const elOnline = document.getElementById('countPresenceOnline');
-      const elOfflineMode = document.getElementById('countPresenceOfflineMode');
-      const elOffline = document.getElementById('countPresenceOffline');
-      const elRecent = document.getElementById('countPresenceRecent');
-
-      if (elOnline) elOnline.textContent = data.presence.online_now;
-      if (elOfflineMode) elOfflineMode.textContent = data.presence.uses_offline_mode;
-      if (elOffline) elOffline.textContent = data.presence.offline_count;
-      if (elRecent) elRecent.textContent = data.presence.recent_active_today;
-    }
-
-    // App Subscription Breakdown (Both Apps vs Independent)
-    if (data.app_breakdown) {
-      const elBoth = document.getElementById('countBothAppsTotal');
-      const elPb = document.getElementById('countIndPhotobook');
-      const elEs = document.getElementById('countIndEaseSelect');
-      const elDual = document.getElementById('countBothDualInd');
-
-      if (elBoth) elBoth.textContent = data.app_breakdown.total_both_apps;
-      if (elPb) elPb.textContent = data.app_breakdown.independent_photobook;
-      if (elEs) elEs.textContent = data.app_breakdown.independent_ease_select;
-      if (elDual) elDual.textContent = data.app_breakdown.both_dual_independent;
-    }
-
-    // Recent Transactions
-    renderRecentTransactions(data.recent_transactions);
-
-    // Chart
+    renderAttention(newToday);
+    renderPlansInUse(withPlan);
+    renderOnlineByApp(online);
+    renderActivity();
     loadRevenueChart();
   } catch (err) {
     console.error('Dashboard load error:', err);
   }
 }
 
-function renderRecentTransactions(txns) {
-  const tbody = document.getElementById('recentTransactionsBody');
-  if (!tbody) return;
+function renderAttention(newToday) {
+  const list = byId('attentionList');
+  if (!list) return;
+  const items = [];
+  const now = Date.now();
 
-  if (!txns || txns.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No transactions recorded yet</td></tr>';
+  (state.allUsers || []).forEach(u => {
+    const p = planSummary(u);
+    if (p.status === 'soon') {
+      items.push({ order: 1, when: p.ends, user: u.id, tone: 'amber',
+        html: `<strong>${escapeHtml(u.full_name || u.email)}</strong>: ${escapeHtml(p.names)} ends ${escapeHtml(fmtDate(p.ends))}` });
+    }
+  });
+  (state.txns || []).forEach(t => {
+    const d = parseServerTime(t.transaction_date);
+    const ageDays = d ? (now - d.getTime()) / 86400000 : 99;
+    const who = escapeHtml(t.customer_name || t.customer_email || 'A customer');
+    const what = `${fmtUSD(t.amount)} for ${escapeHtml(t.product_or_package || 'a plan')}`;
+    if (t.payment_status === 'Failed' && ageDays <= 7) {
+      items.push({ order: 2, user: t.user_id, tone: 'red',
+        html: `Payment failed: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
+    } else if (t.payment_status === 'Pending' && ageDays <= 3) {
+      items.push({ order: 3, user: t.user_id, tone: 'amber',
+        html: `Payment not finished: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
+    }
+  });
+  (newToday || []).forEach(u => {
+    items.push({ order: 4, user: u.id, tone: 'blue',
+      html: `New customer: <strong>${escapeHtml(u.full_name || u.email)}</strong> <span class="text-muted">${escapeHtml(u.email || '')}</span>` });
+  });
+
+  if (!items.length) {
+    list.innerHTML = '<li class="attention-empty">Nothing needs your attention right now.</li>';
     return;
   }
+  items.sort((a, b) => a.order - b.order);
+  const shown = items.slice(0, 12);
+  list.innerHTML = shown.map(i => `
+    <li class="attention-item" ${i.user ? `data-user="${escapeHtml(i.user)}"` : ''}>
+      <span class="att-dot att-${i.tone}"></span><span>${i.html}</span>
+    </li>`).join('') + (items.length > shown.length ? `<li class="attention-empty">and ${items.length - shown.length} more</li>` : '');
+}
 
-  tbody.innerHTML = txns.map(t => `
-    <tr>
-      <td>${t.transaction_date}</td>
-      <td><strong>${escapeHtml(t.user_name || 'Customer')}</strong></td>
-      <td>${escapeHtml(t.product_or_package)}</td>
-      <td><strong>${fmtUSD(t.amount)}</strong></td>
-      <td><span class="badge badge-neutral">${escapeHtml(t.payment_provider)}</span></td>
-      <td><code>${escapeHtml(t.transaction_reference)}</code></td>
-      <td><span class="badge badge-active">${escapeHtml(t.payment_status)}</span></td>
-    </tr>
-  `).join('');
+function renderPlansInUse(withPlan) {
+  const body = byId('plansInUseBody');
+  if (!body) return;
+  const counts = {};
+  withPlan.forEach(u => {
+    new Set(livePlans(u).map(s => s.product_or_package || 'Plan')).forEach(name => { counts[name] = (counts[name] || 0) + 1; });
+  });
+  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  body.innerHTML = rows.length
+    ? rows.map(([name, n]) => `<tr><td>${escapeHtml(name)}</td><td class="num"><strong>${n}</strong></td></tr>`).join('')
+    : '<tr><td colspan="2" class="text-center text-muted">No customer has a plan right now.</td></tr>';
+}
+
+function renderOnlineByApp(online) {
+  const box = byId('onlineByApp');
+  if (!box) return;
+  if (!online.length) {
+    box.textContent = 'Nobody is using an app right now.';
+    return;
+  }
+  const counts = {};
+  online.forEach(u => { const a = appShort(u.last_app) || 'An app'; counts[a] = (counts[a] || 0) + 1; });
+  box.innerHTML = '<span class="pulse-dot"></span> Using an app now: ' +
+    Object.entries(counts).map(([a, n]) => `${escapeHtml(a)} <strong>${n}</strong>`).join(' &middot; ');
+}
+
+// Payments and sign-ins together, newest first.
+function renderActivity(freshIds) {
+  const body = byId('activityBody');
+  if (!body) return;
+  const rows = [];
+  (state.txns || []).filter(t => t.payment_status === 'Verified').slice(0, 15).forEach(t => rows.push({
+    when: t.transaction_date, user: t.user_id,
+    name: t.customer_name || t.customer_email || 'Customer',
+    what: `<span class="badge badge-active">Paid ${fmtUSD(t.amount)}</span>`,
+    details: [t.product_or_package, t.payment_provider].filter(Boolean).map(escapeHtml).join(' &middot; ')
+  }));
+  (state.logins || []).forEach(l => rows.push({
+    when: l.login_time, user: l.user_id, fresh: freshIds && freshIds.has(l.id),
+    name: l.full_name || l.email || 'Customer',
+    what: `Signed in to ${escapeHtml(appShort(l.product) || 'an app')}`,
+    details: [l.device_hostname || 'Unknown computer', String(l.auth_method || '').toLowerCase().includes('google') ? 'Google' : 'Email & password']
+      .map(escapeHtml).join(' &middot; ')
+  }));
+  rows.sort((a, b) => ((parseServerTime(b.when) || 0) - (parseServerTime(a.when) || 0)));
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="4" class="text-center text-muted">No payments or sign-ins yet.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.slice(0, 25).map(r => `
+    <tr ${r.user ? `data-user="${escapeHtml(r.user)}" class="clickable"` : ''}${r.fresh ? ' style="background:rgba(16,185,129,0.08);"' : ''}>
+      <td class="nowrap">${escapeHtml(fmtWhen(r.when))}</td>
+      <td><strong>${escapeHtml(r.name)}</strong></td>
+      <td>${r.what}</td>
+      <td class="text-muted">${r.details}</td>
+    </tr>`).join('');
 }
 
 async function loadRevenueChart() {
@@ -475,7 +595,7 @@ async function loadRevenueChart() {
     const data = await res.json();
 
     document.getElementById('chartMonthLabel').textContent = data.month_label;
-    document.getElementById('chartStatSummary').innerHTML = `Total Month Net: <strong>${fmtUSD(data.total_revenue)}</strong>`;
+    document.getElementById('chartStatSummary').innerHTML = `Total <strong>${fmtUSD(data.total_revenue)}</strong>`;
 
     renderSvgRevenueChart(data.daily);
   } catch (err) {
@@ -503,15 +623,11 @@ function renderSvgRevenueChart(dailyData) {
     const barH = d.total > 0 ? Math.max((d.total / maxVal) * chartH, 4) : 0;
     const y = padding.top + chartH - barH;
 
-    // Color based on prominent tier
-    let fill = '#3b82f6';
-    if (d.lifetime > 0) fill = '#fbbf24';
-    else if (d.bundle > 0) fill = '#6366f1';
-    else if (d.ease_select > 0) fill = '#14b8a6';
+    const fill = '#3b82f6';
 
     barsHtml += `
       <rect x="${x}" y="${y}" width="${barWidth}" height="${barH}" fill="${fill}" rx="3">
-        <title>Date: ${d.date}\nTotal: ${fmtUSD(d.total)}\nTransactions: ${d.count}</title>
+        <title>${fmtDate(d.date)}: ${fmtUSD(d.total)} from ${d.count} payment${d.count === 1 ? '' : 's'}</title>
       </rect>
       ${(i % 5 === 0 || i === dailyData.length - 1) ? `
         <text x="${x + barWidth/2}" y="${height - 12}" fill="#64748b" font-size="11" text-anchor="middle">${d.day}</text>
@@ -541,283 +657,173 @@ function renderSvgRevenueChart(dailyData) {
 // 2. USER MANAGEMENT
 // ==========================================
 function initUsers() {
-  const searchInput = document.getElementById('userSearchInput');
-  const filterProd = document.getElementById('filterProduct');
-  const filterModel = document.getElementById('filterSubModel');
-  const filterStat = document.getElementById('filterStatus');
-  const filterConn = document.getElementById('filterConnection');
-  const btnReset = document.getElementById('btnResetUserFilters');
-  const btnExport = document.getElementById('btnExportUsersCsv');
-
-  if (searchInput) searchInput.addEventListener('input', debounce(loadUsersData, 250));
-  if (filterProd) filterProd.addEventListener('change', loadUsersData);
-  if (filterModel) filterModel.addEventListener('change', loadUsersData);
-  if (filterStat) filterStat.addEventListener('change', loadUsersData);
-  if (filterConn) filterConn.addEventListener('change', loadUsersData);
-
-  if (btnReset) {
-    btnReset.addEventListener('click', () => {
-      if (searchInput) searchInput.value = '';
-      if (filterProd) filterProd.value = 'all';
-      if (filterModel) filterModel.value = 'all';
-      if (filterStat) filterStat.value = 'all';
-      if (filterConn) filterConn.value = 'all';
-      loadUsersData();
-    });
-  }
-
-  if (btnExport) {
-    btnExport.addEventListener('click', () => {
-      window.location.href = '/api/v1/export/users.csv';
-    });
-  }
+  byId('userSearchInput')?.addEventListener('input', debounce(loadUsersData, 250));
+  byId('filterShow')?.addEventListener('change', loadUsersData);
+  byId('btnExportUsersCsv')?.addEventListener('click', () => {
+    window.location.href = '/api/v1/export/users.csv';
+  });
+  openCustomerOnClick(byId('usersTableBody'));
 }
 
-async function loadUsersData() {
-  const search = document.getElementById('userSearchInput')?.value || '';
-  const product = document.getElementById('filterProduct')?.value || 'all';
-  const status = document.getElementById('filterStatus')?.value || 'all';
-  const app_subscription_filter = document.getElementById('filterSubModel')?.value || 'all';
-  const connection_filter = document.getElementById('filterConnection')?.value || 'all';
+// "Show" is worked out here from each customer's plans, so it always matches the Dashboard numbers.
+const SHOW_FILTERS = {
+  all: () => true,
+  active: u => ['active', 'soon'].includes(planSummary(u).status),
+  expiring_soon: u => planSummary(u).status === 'soon',
+  expired: u => planSummary(u).status === 'ended',
+  free: u => planSummary(u).status === 'none',
+  online: u => !!u.is_online
+};
 
-  const params = new URLSearchParams({ search, product, status, app_subscription_filter, connection_filter });
+async function loadUsersData() {
+  const search = byId('userSearchInput')?.value || '';
+  const show = byId('filterShow')?.value || 'all';
   try {
-    const res = await fetch(`/api/v1/users?${params}`);
-    if (!res.ok) throw new Error('Failed to load users');
+    const res = await fetch(`/api/v1/users?${new URLSearchParams({ search })}`);
+    if (!res.ok) throw new Error('Failed to load customers');
     state.users = await res.json();
-    renderUsersTable(state.users);
+    renderUsersTable(state.users.filter(SHOW_FILTERS[show] || SHOW_FILTERS.all));
   } catch (err) {
     console.error('Users load error:', err);
   }
 }
 
 function renderUsersTable(users) {
-  const tbody = document.getElementById('usersTableBody');
-  const summary = document.getElementById('userCountSummary');
+  const tbody = byId('usersTableBody');
   if (!tbody) return;
+  setText('userCountSummary', `${users.length} customer${users.length === 1 ? '' : 's'}`);
 
-  if (summary) summary.textContent = `Showing ${users.length} registered customer${users.length === 1 ? '' : 's'}`;
-
-  if (!users || users.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="14" class="text-center text-muted">No matching users found</td></tr>';
+  if (!users.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No customers match.</td></tr>';
     return;
   }
 
   tbody.innerHTML = users.map(u => {
-    const statusBadge = getStatusBadge(u.subscription_status);
-    const modelBadge = `<span class="badge ${u.app_access_badge || 'badge-neutral'}">${escapeHtml(u.app_access_label || 'Unlicensed')}</span>`;
-    const multiSubHint = (u.active_subscriptions_count > 1 || u.app_access_code === 'both_independent') ? 
-      `<br><span style="font-size:0.7rem; color:#a855f7; font-weight:600;">⚡ 2 Independent Subs</span>` : '';
-
-    let presenceHtml = '';
-    if (u.is_online) {
-      presenceHtml = `
-        <span class="badge badge-online"><span class="pulse-dot"></span> Online</span>
-        <div style="font-size:0.72rem; color:#10b981; margin-top:2px; font-weight:500;">${escapeHtml(u.last_app || 'App')} &bull; ${escapeHtml(u.last_seen_relative)}</div>
-      `;
-    } else {
-      presenceHtml = `
-        <span class="badge badge-offline">⚪ Disconnected</span>
-        <div style="font-size:0.72rem; color:#94a3b8; margin-top:2px;">Last: ${escapeHtml(u.last_seen_relative)}</div>
-      `;
-    }
-
+    const p = planSummary(u);
+    const neverSeen = !u.is_online && (!u.last_seen_relative || /never/i.test(u.last_seen_relative));
+    const seen = u.is_online
+      ? '<span class="badge badge-online"><span class="pulse-dot"></span> Now</span>'
+      : escapeHtml(neverSeen ? 'Never' : u.last_seen_relative);
+    const ends = p.lifetime ? 'Never' : (p.ends ? fmtDate(p.ends) : '-');
     return `
-      <tr onclick="openUserDetail('${escapeHtml(u.id)}')">
-        <td><strong>${escapeHtml(u.full_name)}</strong></td>
-        <td>${escapeHtml(u.email || u.id)}</td>
-        <td><code>${escapeHtml(u.smart_ease_account_id)}</code></td>
-        <td>${presenceHtml}</td>
-        <td>${modelBadge}${multiSubHint}</td>
-        <td>${escapeHtml(u.product_owned || '-')}</td>
-        <td>${escapeHtml(u.package_name || '-')}</td>
-        <td>${escapeHtml(u.subscription_start_date || '-')}</td>
-        <td>${escapeHtml(u.subscription_expiry_date || (u.subscription_status === 'Lifetime' ? 'Permanent' : '-'))}</td>
-        <td>${statusBadge}</td>
-        <td><strong>${fmtUSD(u.amount_paid)}</strong></td>
-        <td>${escapeHtml(u.last_successful_payment_date || '-')}</td>
-        <td>${escapeHtml(u.next_renewal_date || '-')}</td>
-        <td>
-          <button class="btn btn-secondary btn-xs" onclick="event.stopPropagation(); openUserDetail('${escapeHtml(u.id)}')">View</button>
-        </td>
-      </tr>
-    `;
+      <tr data-user="${escapeHtml(u.id)}" class="clickable">
+        <td><strong>${escapeHtml(u.full_name || '-')}</strong><div class="cell-sub">${escapeHtml(u.email || '')}</div></td>
+        <td>${escapeHtml(p.names)}</td>
+        <td class="nowrap">${escapeHtml(ends)}</td>
+        <td>${planStatusBadge(p.status)}</td>
+        <td>${seen}${neverSeen ? '' : `<div class="cell-sub">${escapeHtml(appShort(u.last_app))}</div>`}</td>
+        <td class="num">${fmtUSD(u.amount_paid)}</td>
+      </tr>`;
   }).join('');
 }
 
 function getStatusBadge(status) {
   const st = (status || '').toLowerCase();
-  if (st === 'active') return `<span class="badge badge-active">Active</span>`;
-  if (st === 'expiring soon') return `<span class="badge badge-warning">Expiring Soon</span>`;
-  if (st === 'expired') return `<span class="badge badge-danger">Expired</span>`;
-  if (st === 'lifetime') return `<span class="badge badge-lifetime">Lifetime Pro</span>`;
-  if (st === 'cancelled') return `<span class="badge badge-neutral">Cancelled</span>`;
-  if (st === 'payment pending') return `<span class="badge badge-warning">Payment Pending</span>`;
-  if (st === 'payment failed') return `<span class="badge badge-danger">Payment Failed</span>`;
-  return `<span class="badge badge-neutral">${escapeHtml(status || 'Unlicensed')}</span>`;
+  if (st === 'active') return '<span class="badge badge-active">Active</span>';
+  if (st === 'expiring soon') return '<span class="badge badge-warning">Ends soon</span>';
+  if (st === 'expired') return '<span class="badge badge-danger">Ended</span>';
+  if (st === 'lifetime') return '<span class="badge badge-lifetime">Never ends</span>';
+  if (st === 'cancelled') return '<span class="badge badge-neutral">Cancelled</span>';
+  if (st === 'payment pending') return '<span class="badge badge-warning">Payment not finished</span>';
+  if (st === 'payment failed') return '<span class="badge badge-danger">Payment failed</span>';
+  return `<span class="badge badge-neutral">${escapeHtml(status || 'No plan')}</span>`;
 }
 
-// User Detail Modal
+function paymentBadge(status) {
+  if (status === 'Verified') return '<span class="badge badge-active">Paid</span>';
+  if (status === 'Pending') return '<span class="badge badge-warning">Not finished</span>';
+  if (status === 'Failed') return '<span class="badge badge-danger">Failed</span>';
+  return `<span class="badge badge-neutral">${escapeHtml(status || '-')}</span>`;
+}
+
+// Customer window: plan and dates first, then actions, computers, payments, plan history, sign-ins.
 async function openUserDetail(userId) {
   try {
-    const res = await fetch(`/api/v1/users/${userId}`);
-    if (!res.ok) throw new Error('Failed to load user details');
+    const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}`);
+    if (!res.ok) throw new Error('Failed to load customer');
     const data = await res.json();
     const u = data.user;
+    state.detailUser = u;
 
-    document.getElementById('mudUserName').textContent = u.full_name;
-    document.getElementById('mudAccountBadge').textContent = `Account ID: ${u.smart_ease_account_id} | ${u.id}`;
+    setText('mudUserName', u.full_name || u.email || 'Customer');
+    setText('mudAccountBadge', u.email || '');
 
     if (!state.packages || !state.packages.length) {
       try { const pr = await fetch('/api/v1/packages'); if (pr.ok) state.packages = await pr.json(); } catch (_) {}
     }
-    const activePass = (data.subscriptions || []).filter(s => s.payment_status === 'Verified' && ['Active', 'Expiring Soon', 'Lifetime'].includes(s.status));
-    const passSummary = activePass.length
-      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong> &mdash; ${s.expiry_date ? 'until ' + escapeHtml(String(s.expiry_date).slice(0, 10)) : 'lifetime'}`).join('<br>')
-      : '<span style="color:#f87171;">No active pass &mdash; the customer\'s app is locked.</span>';
-    const passPkgOptions = [...(state.packages || [])]
+    const subs = data.subscriptions || [];
+    const txns = data.transactions || [];
+    const activePass = subs.filter(s => s.payment_status === 'Verified' && LIVE_STATUSES.includes(s.status));
+    const planText = activePass.length
+      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong><span class="text-muted">, ${s.expiry_date ? 'until ' + escapeHtml(fmtDate(s.expiry_date)) : 'never ends'}</span>`).join('<br>')
+      : '<span class="text-red">No plan. The apps are locked for this customer.</span>';
+    const lastApp = appShort(u.last_app || u.source_app);
+    const seenText = u.is_online
+      ? `Using ${escapeHtml(lastApp || 'an app')} now`
+      : (!u.last_seen_relative || /never/i.test(u.last_seen_relative) ? 'Never' : `${escapeHtml(u.last_seen_relative)}${lastApp ? ` in ${escapeHtml(lastApp)}` : ''}`);
+    const pkgOptions = [...(state.packages || [])]
       .sort((a, b) => (a.sort_order ?? 99) - (b.sort_order ?? 99))
-      .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${(p.billing_interval === 'lifetime' || p.billing_type === 'one_time') ? ' (lifetime)' : ''}</option>`).join('');
+      .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${(p.billing_interval === 'lifetime' || p.billing_type === 'one_time') ? ' (never ends)' : ''}</option>`).join('');
 
-    const content = document.getElementById('mudContent');
-    content.innerHTML = `
+    byId('mudContent').innerHTML = `
+      <div class="cust-summary">
+        <div><div class="cs-label">Plan</div><div class="cs-value">${planText}</div></div>
+        <div><div class="cs-label">Last seen</div><div class="cs-value">${seenText}</div></div>
+        <div><div class="cs-label">Customer since</div><div class="cs-value">${escapeHtml(fmtDate(u.registered_date))}</div></div>
+        <div><div class="cs-label">Signed up from</div><div class="cs-value">${escapeHtml(appShort(u.source_app) || '-')}</div></div>
+      </div>
+
       <div class="pass-panel">
-        <div class="pass-status">
-          <div class="pass-label">Current pass</div>
-          <div>${passSummary}</div>
-        </div>
+        <div class="pass-status"><div class="pass-label">Give access</div></div>
         <div class="pass-actions">
-          <select id="passPkg" class="select-control">${passPkgOptions}</select>
+          <select id="passPkg" class="select-control">${pkgOptions}</select>
           <input id="passDays" type="number" min="1" max="3650" value="30" class="text-input" style="width:90px;" title="Days of access">
           <span class="text-hint">days</span>
-          <button class="btn btn-primary btn-sm" onclick="giveUserPass('${escapeHtml(u.id)}')">Give pass</button>
-          <button class="btn btn-danger btn-sm" onclick="endUserPass('${escapeHtml(u.id)}')" ${activePass.length ? '' : 'disabled'}>End pass</button>
-          <button class="btn btn-secondary btn-sm" onclick="resetUserPassword('${escapeHtml(u.id)}')" title="Give a forgotten-password customer a temporary password">Reset password</button>
-        </div>
-      </div>
-      <div class="user-detail-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-bottom: 20px;">
-        <div class="info-box" style="background:rgba(0,0,0,0.2); padding:14px; border-radius:8px; border:1px solid rgba(255,255,255,0.08);">
-          <div style="font-size:0.75rem; color:#94a3b8; text-transform:uppercase;">Customer Profile</div>
-          <div style="margin-top:6px; font-size:0.86rem;"><strong>Email:</strong> ${escapeHtml(u.email || 'None')}</div>
-          <div style="font-size:0.86rem;"><strong>Registered:</strong> ${escapeHtml(u.registered_date)}</div>
-          <div style="font-size:0.86rem;"><strong>Source App:</strong> ${escapeHtml(u.source_app || 'Photobook')}</div>
-          <div style="font-size:0.86rem;"><strong>Device Host:</strong> <code>${escapeHtml(u.device_hostname || '-')}</code></div>
-        </div>
-        <div class="info-box" style="background:rgba(0,0,0,0.2); padding:14px; border-radius:8px; border:1px solid rgba(255,255,255,0.08);">
-          <div style="font-size:0.75rem; color:#94a3b8; text-transform:uppercase;">Active Package & Entitlement</div>
-          <div style="margin-top:6px; font-size:0.86rem;"><strong>Product:</strong> ${escapeHtml(u.product_owned)}</div>
-          <div style="font-size:0.86rem;"><strong>Package:</strong> ${escapeHtml(u.package_name || 'None')}</div>
-          <div style="font-size:0.86rem; margin-top:4px;"><strong>Subscription Model:</strong> ${(() => {
-            const match = state.users.find(x => x.id === u.id);
-            return match ? `<span class="badge ${match.app_access_badge || 'badge-neutral'}">${escapeHtml(match.app_access_label || '-')}</span>` : `<span class="badge badge-neutral">${escapeHtml(u.package_name || '-')}</span>`;
-          })()}</div>
-          <div style="font-size:0.86rem; margin-top:4px;"><strong>Notes:</strong> ${escapeHtml(u.notes || '-')}</div>
-        </div>
-        <div class="info-box" style="background:rgba(0,0,0,0.2); padding:14px; border-radius:8px; border:1px solid rgba(255,255,255,0.08); border-left: 3px solid ${u.is_online ? '#10b981' : '#64748b'};">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <div style="font-size:0.75rem; color:#94a3b8; text-transform:uppercase;">Live Presence &amp; Connectivity</div>
-            ${u.is_online ? '<span class="badge badge-online"><span class="pulse-dot"></span> Online Now</span>' : '<span class="badge badge-offline">⚪ Offline</span>'}
-          </div>
-          <div style="margin-top:8px; font-size:0.86rem;"><strong>Active Client App:</strong> ${escapeHtml(u.last_app || u.source_app || 'Photobook')} <span style="color:#94a3b8; font-size:0.75rem;">(${escapeHtml(u.app_version || 'v2.1')})</span></div>
-          <div style="font-size:0.86rem; margin-top:4px;"><strong>Last Heartbeat:</strong> ${escapeHtml(u.last_seen || 'Never')} <span style="color:#94a3b8; font-size:0.75rem;">(${escapeHtml(u.last_seen_relative)})</span></div>
-          <div style="font-size:0.86rem; margin-top:4px;"><strong>IP &amp; Device:</strong> <code>${escapeHtml(u.last_ip || '127.0.0.1')}</code> / <code>${escapeHtml(u.device_hostname || '-')}</code></div>
+          <button class="btn btn-primary btn-sm" onclick="giveUserPass('${escapeHtml(u.id)}')">Give</button>
+          <button class="btn btn-danger btn-sm" onclick="endUserPass('${escapeHtml(u.id)}')" ${activePass.length ? '' : 'disabled'}>End plan</button>
+          <button class="btn btn-secondary btn-sm" onclick="resetUserPassword('${escapeHtml(u.id)}')" title="For a customer who forgot their password">New password</button>
         </div>
       </div>
 
-      <h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff;">Subscription History</h4>
-      <div class="table-responsive" style="margin-bottom:20px;">
+      <div id="mudDevices" class="cust-section"></div>
+
+      <h4 class="cust-heading">Payments</h4>
+      <div class="table-responsive cust-section">
         <table class="data-table">
-          <thead>
+          <thead><tr><th>When</th><th>Plan</th><th class="num">Amount</th><th>How</th><th>Status</th></tr></thead>
+          <tbody>${txns.length ? txns.map(t => `
             <tr>
-              <th>ID</th>
-              <th>Package</th>
-              <th>Start Date</th>
-              <th>Expiry Date</th>
-              <th>Status</th>
-              <th>Paid</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${data.subscriptions.length === 0 ? '<tr><td colspan="6" class="text-center text-muted">No subscriptions found</td></tr>' : 
-              data.subscriptions.map(s => `
-                <tr>
-                  <td><code>${escapeHtml(s.id)}</code></td>
-                  <td>${escapeHtml(s.product_or_package)}</td>
-                  <td>${escapeHtml(s.start_date)}</td>
-                  <td>${escapeHtml(s.expiry_date || (s.status === 'Lifetime' ? 'Permanent' : '-'))}</td>
-                  <td>${getStatusBadge(s.status)}</td>
-                  <td><strong>${fmtUSD(s.amount_paid)}</strong></td>
-                </tr>
-              `).join('')
-            }
+              <td class="nowrap">${escapeHtml(fmtWhen(t.transaction_date))}</td>
+              <td>${escapeHtml(t.product_or_package || '-')}</td>
+              <td class="num"><strong>${fmtUSD(t.amount)}</strong></td>
+              <td>${escapeHtml(t.payment_provider || '-')}</td>
+              <td>${paymentBadge(t.payment_status)}</td>
+            </tr>`).join('') : '<tr><td colspan="5" class="text-center text-muted">No payments yet</td></tr>'}
           </tbody>
         </table>
       </div>
 
-      <div id="mudDevices" style="margin-bottom:20px;"></div>
-      <div id="mudLoginHistory" style="margin-bottom:20px;"></div>
-      <h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff;">Payment Transaction History</h4>
-      <div class="table-responsive" style="margin-bottom:20px;">
+      <h4 class="cust-heading">Plan history</h4>
+      <div class="table-responsive cust-section">
         <table class="data-table">
-          <thead>
+          <thead><tr><th>Plan</th><th>Started</th><th>Ends</th><th>Status</th></tr></thead>
+          <tbody>${subs.length ? subs.map(s => `
             <tr>
-              <th>Date</th>
-              <th>Reference</th>
-              <th>Amount</th>
-              <th>Provider</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${data.transactions.length === 0 ? '<tr><td colspan="5" class="text-center text-muted">No payment transactions recorded</td></tr>' : 
-              data.transactions.map(t => `
-                <tr>
-                  <td>${escapeHtml(t.transaction_date)}</td>
-                  <td><code>${escapeHtml(t.transaction_reference)}</code></td>
-                  <td><strong>${fmtUSD(t.amount)}</strong></td>
-                  <td><span class="badge badge-neutral">${escapeHtml(t.payment_provider)}</span></td>
-                  <td><span class="badge badge-active">${escapeHtml(t.payment_status)}</span></td>
-                </tr>
-              `).join('')
-            }
+              <td>${escapeHtml(s.product_or_package || '-')}</td>
+              <td class="nowrap">${escapeHtml(fmtDate(s.start_date))}</td>
+              <td class="nowrap">${escapeHtml(s.expiry_date ? fmtDate(s.expiry_date) : (s.status === 'Lifetime' ? 'Never' : '-'))}</td>
+              <td>${getStatusBadge(s.status)}</td>
+            </tr>`).join('') : '<tr><td colspan="4" class="text-center text-muted">No plans yet</td></tr>'}
           </tbody>
         </table>
       </div>
 
-      <h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff; display:flex; align-items:center; gap:8px;">
-        <span class="pulse-dot"></span> Recent Presence &amp; Activity Logs
-      </h4>
-      <div class="table-responsive">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Timestamp</th>
-              <th>Event</th>
-              <th>Mode</th>
-              <th>Client Application</th>
-              <th>Client IP &amp; Hostname</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${(!data.presence_logs || data.presence_logs.length === 0) ? '<tr><td colspan="5" class="text-center text-muted">No presence activity recorded yet</td></tr>' : 
-              data.presence_logs.map(l => `
-                <tr>
-                  <td>${escapeHtml(l.created_at)}</td>
-                  <td><span class="badge ${l.event_type === 'mode_switch' ? 'badge-purple' : (l.event_type === 'license_check' ? 'badge-blue' : 'badge-neutral')}">${escapeHtml(l.event_type)}</span></td>
-                  <td><span class="badge ${l.connection_mode === 'offline_mode' ? 'badge-amber' : 'badge-online'}">${l.connection_mode === 'offline_mode' ? '🟠 Offline Mode' : '🟢 Online'}</span></td>
-                  <td>${escapeHtml(l.source_app || 'Photobook')}</td>
-                  <td><code>${escapeHtml(l.ip_address || '-')}</code> &bull; <code>${escapeHtml(l.device_hostname || '-')}</code></td>
-                </tr>
-              `).join('')
-            }
-          </tbody>
-        </table>
-      </div>
+      <div id="mudLoginHistory" class="cust-section"></div>
     `;
 
-    document.getElementById('modalUserDetail').classList.add('open');
+    byId('modalUserDetail').classList.add('open');
   } catch (err) {
-    showToast('Failed to load user details: ' + err.message, 'error');
+    showToast('Could not open the customer: ' + escapeHtml(err.message), 'error');
   }
 }
 
@@ -835,7 +841,7 @@ async function giveUserPass(userId) {
       body: JSON.stringify({ user_id: userId, package_id: pkgId, days: lifetime ? null : days, payment_provider: 'Admin Grant' })
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Could not give the pass');
-    showToast(lifetime ? 'Lifetime pass given.' : `Pass given for ${days} days.`, 'success');
+    showToast(lifetime ? 'Access given, never ends.' : `Access given for ${days} days.`, 'success');
     await loadUsersData();
     await openUserDetail(userId);
     loadDashboardData();
@@ -847,17 +853,19 @@ async function giveUserPass(userId) {
 // Customer names are never put inside onclick="..." (a crafted name could break out and run script);
 // buttons pass only the server-made id and the name is looked up here.
 function customerNameById(userId) {
-  const u = (state.users || []).find(x => x.id === userId);
+  const u = (state.detailUser && state.detailUser.id === userId)
+    ? state.detailUser
+    : [...(state.users || []), ...(state.allUsers || [])].find(x => x.id === userId);
   return (u && (u.full_name || u.email)) || 'this customer';
 }
 
 async function endUserPass(userId) {
   const name = customerNameById(userId);
-  if (!confirm(`End ${name}'s pass now? Their app will lock the next time it goes online.`)) return;
+  if (!confirm(`End ${name}'s plan now? Their apps lock the next time they go online.`)) return;
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/end-pass`, { method: 'POST' });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Could not end the pass');
-    showToast('Pass ended.', 'success');
+    showToast('Plan ended.', 'success');
     await loadUsersData();
     await openUserDetail(userId);
     loadDashboardData();
@@ -1377,7 +1385,7 @@ function loginMethodBadge(m) {
 }
 
 async function loadRecentLogins() {
-  const body = document.getElementById('recentLoginsBody');
+  const body = document.getElementById('activityBody');
   try {
     const res = await fetch('/api/v1/logins/recent?limit=25');
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1389,7 +1397,7 @@ async function loadRecentLogins() {
     logins.forEach(l => l.id && loginState.seen.add(l.id));
     if (loginState.primed && fresh.length) {
       fresh.slice(0, 3).forEach(l => {
-        showToast(`🔐 New login: ${escapeHtml(l.full_name || l.email)} signed in to ${escapeHtml(l.product || 'app')}`, 'success');
+        showToast(`${escapeHtml(l.full_name || l.email)} signed in to ${escapeHtml(appShort(l.product) || 'an app')}`, 'success');
         try {
           if ('Notification' in window && Notification.permission === 'granted') {
             new Notification('Smart Ease – New Login', { body: `${l.full_name || l.email} signed in to ${l.product || 'app'} on ${l.device_hostname || 'a device'}` });
@@ -1397,28 +1405,13 @@ async function loadRecentLogins() {
         } catch (e) {}
       });
     }
+    const firstLoad = !loginState.primed;
     loginState.primed = true;
-
-    const lbl = document.getElementById('loginCountLabel');
-    if (lbl) lbl.textContent = `${logins.length} recent sign-ins`;
-    if (!body) return;
-    if (!logins.length) {
-      body.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No logins recorded yet. New sign-ins will appear here automatically.</td></tr>';
-      return;
-    }
-    body.innerHTML = logins.map(l => `
-      <tr${fresh.some(f => f.id === l.id) ? ' style="background:rgba(16,185,129,0.08);"' : ''}>
-        <td>${escapeHtml(l.login_time || '-')}</td>
-        <td><strong>${escapeHtml(l.full_name || '-')}</strong></td>
-        <td>${escapeHtml(l.email || '-')}</td>
-        <td>${escapeHtml(l.product || '-')}</td>
-        <td><code>${escapeHtml(l.device_hostname || '-')}</code></td>
-        <td>${loginMethodBadge(l.auth_method)}</td>
-        <td>${l.alert_dispatched ? '<span class="badge badge-active">✓ Notified</span>' : '<span class="badge badge-neutral">-</span>'}</td>
-      </tr>`).join('');
+    state.logins = logins;
+    renderActivity(firstLoad ? null : new Set(fresh.map(f => f.id)));
   } catch (err) {
     if (body && !loginState.primed) {
-      body.innerHTML = `<tr><td colspan="7" class="text-center text-muted">Could not load login activity (${escapeHtml(err.message)}). Retrying…</td></tr>`;
+      body.innerHTML = `<tr><td colspan="4" class="text-center text-muted">Could not load the latest activity (${escapeHtml(err.message)}). Trying again…</td></tr>`;
     }
   }
 }
@@ -1426,23 +1419,22 @@ async function loadRecentLogins() {
 async function loadUserLoginHistory(userId) {
   const box = document.getElementById('mudLoginHistory');
   if (!box) return;
-  box.innerHTML = '<h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff;">Login History</h4><div class="text-muted" style="font-size:0.85rem;">Loading…</div>';
+  box.innerHTML = '<h4 class="cust-heading">Sign-ins</h4><div class="text-muted" style="font-size:0.85rem;">Loading…</div>';
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/logins?limit=15`);
     const data = await res.json();
     const rows = data.logins || [];
     box.innerHTML = `
-      <h4 style="font-size:0.9rem; margin-bottom:8px; color:#fff;">Login History</h4>
+      <h4 class="cust-heading">Sign-ins</h4>
       <div class="table-responsive"><table class="data-table">
-        <thead><tr><th>Time (UTC)</th><th>App</th><th>Device</th><th>Method</th><th>Alert</th></tr></thead>
+        <thead><tr><th>When</th><th>App</th><th>Computer</th><th>How</th></tr></thead>
         <tbody>${rows.length ? rows.map(l => `
           <tr>
-            <td>${escapeHtml(l.login_time || '-')}</td>
-            <td>${escapeHtml(l.product || '-')}</td>
-            <td><code>${escapeHtml(l.device_hostname || '-')}</code></td>
+            <td class="nowrap">${escapeHtml(fmtWhen(l.login_time))}</td>
+            <td>${escapeHtml(appShort(l.product) || '-')}</td>
+            <td><code>${escapeHtml(l.device_hostname || 'Unknown')}</code></td>
             <td>${loginMethodBadge(l.auth_method)}</td>
-            <td>${l.alert_dispatched ? '<span class="badge badge-active">✓ Emailed</span>' : '-'}</td>
-          </tr>`).join('') : '<tr><td colspan="5" class="text-center text-muted">No logins recorded for this customer yet</td></tr>'}
+          </tr>`).join('') : '<tr><td colspan="4" class="text-center text-muted">No sign-ins yet</td></tr>'}
         </tbody></table></div>`;
   } catch (e) {
     box.innerHTML = '';
@@ -1460,18 +1452,17 @@ async function loadUserDevices(userId) {
     const rows = data.devices || [];
     const active = rows.filter(d => !d.stale).length;
     box.innerHTML = `
-      <h4 style="font-size:0.9rem; margin-bottom:4px; color:#fff;">Computers (${active} of ${data.max} in use)</h4>
-      <div class="text-muted" style="font-size:0.8rem; margin-bottom:8px;">The account works on ${data.max} computers. A computer unused for ${data.staleDays} days, or signed out, frees its slot. Website and School Sync sign-ins don't count.</div>
+      <h4 class="cust-heading">Computers <span class="text-muted" style="font-weight:400;">${active} of ${data.max} in use</span></h4>
+      <div class="text-hint" style="margin-bottom:8px;">Signing out, or ${data.staleDays} days unused, frees a computer. Website and School Sync don't count.</div>
       <div class="table-responsive"><table class="data-table">
-        <thead><tr><th>Computer</th><th>Last app</th><th>First used</th><th>Last used</th><th></th></tr></thead>
+        <thead><tr><th>Computer</th><th>Last app</th><th>Last used</th><th></th></tr></thead>
         <tbody>${rows.length ? rows.map(d => `
           <tr style="${d.stale ? 'opacity:0.55;' : ''}">
-            <td><code>${escapeHtml(d.device_name || d.device_key)}</code>${d.stale ? ' <span class="badge badge-neutral">Not counted (unused)</span>' : ''}</td>
-            <td>${escapeHtml(d.last_product || '-')}</td>
-            <td>${escapeHtml(String(d.first_seen || '-').slice(0, 16).replace('T', ' '))}</td>
-            <td>${escapeHtml(String(d.last_seen || '-').slice(0, 16).replace('T', ' '))}</td>
+            <td><code>${escapeHtml(d.device_name || d.device_key)}</code>${d.stale ? ' <span class="badge badge-neutral">Not counted</span>' : ''}</td>
+            <td>${escapeHtml(appShort(d.last_product) || '-')}</td>
+            <td class="nowrap">${escapeHtml(fmtWhen(d.last_seen))}</td>
             <td><button class="btn btn-secondary btn-sm" data-remove-device="${escapeHtml(d.device_key)}">Remove</button></td>
-          </tr>`).join('') : '<tr><td colspan="5" class="text-center text-muted">No computers recorded yet</td></tr>'}
+          </tr>`).join('') : '<tr><td colspan="4" class="text-center text-muted">No computers yet</td></tr>'}
         </tbody></table></div>`;
     box.querySelectorAll('[data-remove-device]').forEach(btn => btn.addEventListener('click', async () => {
       const device = btn.dataset.removeDevice;
@@ -1511,7 +1502,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Keep the dashboard figures (online now, sign-ins, earnings) current while it is on screen.
   setInterval(() => {
     if (!document.hidden && state.currentTab === 'dashboard') loadDashboardData();
-  }, 30000);
+  }, 60000);
   // Coming back to the console (e.g. from another app on the phone) shows the latest at once.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;

@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SE Admin">
-  <link rel="stylesheet" href="/static/styles.css?v=3.0">
+  <link rel="stylesheet" href="/static/styles.css?v=3.1">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -30,7 +30,7 @@
         </div>
         <div class="brand-info">
           <h1>Smart Ease Subscription Manager</h1>
-          <span class="sub-title">Admin Console &bull; Photobook Designer &amp; Ease Select</span>
+          <span class="sub-title">Admin Console &bull; Ease Creative Suite</span>
         </div>
       </div>
 
@@ -42,11 +42,11 @@
           </button>
           <button class="nav-tab" data-tab="users">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            Users
+            Customers
           </button>
           <button class="nav-tab" data-tab="packages">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
-            Packages
+            Plans
           </button>
           <button class="nav-tab" data-tab="subscriptions">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
@@ -54,7 +54,11 @@
           </button>
           <button class="nav-tab" data-tab="revenue">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-            Revenue &amp; Earnings
+            Earnings
+          </button>
+          <button class="nav-tab" data-tab="settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+            Settings
           </button>
         </nav>
       </div>
@@ -74,339 +78,128 @@
       <!-- TAB 1: DASHBOARD                               -->
       <!-- ============================================== -->
       <section id="tab-dashboard" class="tab-panel active">
-        <!-- Sender for password reset codes -->
-        <div id="gmailCard" class="pass-panel" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px;">
-          <div style="min-width:0;">
-            <strong>Password reset emails</strong>
-            <div class="text-hint" id="gmailStatusText">Checking…</div>
+        <!-- The 4 numbers that matter; each opens the matching list -->
+        <div class="kpi-grid dash-kpis">
+          <button type="button" class="kpi-card dash-kpi" data-go="users:all">
+            <span class="kpi-label">Customers</span>
+            <span class="kpi-value" id="kpiTotalUsers">-</span>
+            <span class="kpi-hint" id="kpiNewToday">&nbsp;</span>
+          </button>
+          <button type="button" class="kpi-card dash-kpi" data-go="users:active">
+            <span class="kpi-label">With a plan now</span>
+            <span class="kpi-value text-emerald" id="kpiWithPlan">-</span>
+            <span class="kpi-hint" id="kpiOnlineNow">&nbsp;</span>
+          </button>
+          <button type="button" class="kpi-card dash-kpi" data-go="users:expiring_soon">
+            <span class="kpi-label">Plans ending in 7 days</span>
+            <span class="kpi-value text-amber" id="kpiExpiringSoon">-</span>
+            <span class="kpi-hint">Remind them to renew</span>
+          </button>
+          <button type="button" class="kpi-card dash-kpi" data-go="revenue">
+            <span class="kpi-label">Earned this month</span>
+            <span class="kpi-value text-teal" id="kpiMonthEarnings">-</span>
+            <span class="kpi-hint" id="kpiTodayEarnings">&nbsp;</span>
+          </button>
+        </div>
+
+        <div class="dash-two">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Needs attention</h2></div>
+            <ul class="attention-list" id="attentionList"><li class="attention-empty">Loading…</li></ul>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-primary btn-sm" id="btnGmailConnect" onclick="connectGmail()">Connect Gmail</button>
-            <button class="btn btn-secondary btn-sm" id="btnGmailTest" onclick="testGmail()" style="display:none;">Send test email</button>
-            <button class="btn btn-secondary btn-sm" id="btnGmailDisconnect" onclick="disconnectGmail()" style="display:none;">Disconnect</button>
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">Plans in use</h2></div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead><tr><th>Plan</th><th class="num">Customers</th></tr></thead>
+                <tbody id="plansInUseBody"><tr><td colspan="2" class="text-center text-muted">Loading…</td></tr></tbody>
+              </table>
+            </div>
+            <div class="dash-online" id="onlineByApp"></div>
           </div>
         </div>
 
-        <!-- "New version" emails to customers -->
-        <div id="releaseMailCard" class="pass-panel" style="display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:10px;margin-bottom:16px;">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div class="card chart-card">
+          <div class="card-header flex-between">
+            <h2 class="card-title">Earnings by day</h2>
+            <div class="chart-controls flex-gap">
+              <button class="btn btn-secondary btn-xs" id="btnPrevMonth" aria-label="Previous month">&larr;</button>
+              <span class="current-month-display" id="chartMonthLabel">This month</span>
+              <button class="btn btn-secondary btn-xs" id="btnNextMonth" aria-label="Next month">&rarr;</button>
+              <span class="month-stat-summary" id="chartStatSummary"></span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="chart-wrapper" id="revenueChartContainer">
+              <div class="chart-svg-host" id="chartSvgHost"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-20" id="cardRecentLogins">
+          <div class="card-header flex-between">
+            <h2 class="card-title">Recent activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;"><span class="pulse-dot"></span> Live</span></h2>
+            <button class="btn btn-link btn-sm" id="btnViewAllTxns">All payments &rarr;</button>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table activity-table">
+              <thead><tr><th>When</th><th>Customer</th><th>What happened</th><th>Details</th></tr></thead>
+              <tbody id="activityBody"><tr><td colspan="4" class="text-center text-muted">Loading…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-footer"><span class="text-hint">Times are Uganda time. Click a row to open the customer.</span></div>
+        </div>
+      </section>
+
+      <!-- ============================================== -->
+      <!-- SETTINGS: emails                               -->
+      <!-- ============================================== -->
+      <section id="tab-settings" class="tab-panel">
+        <div id="gmailCard" class="card settings-card">
+          <div class="settings-row">
             <div style="min-width:0;">
-              <strong>New version emails</strong>
+              <h2 class="card-title">Password reset emails</h2>
+              <div class="text-hint" id="gmailStatusText">Checking…</div>
+            </div>
+            <div class="flex-gap">
+              <button class="btn btn-primary btn-sm" id="btnGmailConnect" onclick="connectGmail()">Connect Gmail</button>
+              <button class="btn btn-secondary btn-sm" id="btnGmailTest" onclick="testGmail()" style="display:none;">Send test email</button>
+              <button class="btn btn-secondary btn-sm" id="btnGmailDisconnect" onclick="disconnectGmail()" style="display:none;">Disconnect</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="releaseMailCard" class="card settings-card">
+          <div class="settings-row">
+            <div style="min-width:0;">
+              <h2 class="card-title">New version emails</h2>
               <div class="text-hint" id="releaseMailStatus">Checking…</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div class="flex-gap">
               <button class="btn btn-primary btn-sm" id="btnReleaseMailNew" onclick="toggleReleaseMailForm(true)">Email customers about an update</button>
               <button class="btn btn-secondary btn-sm" id="btnReleaseMailContinue" onclick="continueReleaseMail()" style="display:none;">Send the rest</button>
             </div>
           </div>
-          <form id="releaseMailForm" style="display:none;flex-direction:column;gap:8px;" onsubmit="startReleaseMail(event)">
+          <form id="releaseMailForm" style="display:none;flex-direction:column;gap:8px;margin-top:12px;" onsubmit="startReleaseMail(event)">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <select id="releaseMailApp" class="select-control" style="flex:1;min-width:200px;">
                 <option>Smart Ease Photobook Studio</option>
                 <option>Ease Select</option>
-                <option>Ease Retouch Academy</option>
+                <option>Ease Retouch Beta</option>
+                <option>Ease School Sync</option>
+                <option>Ease Sync</option>
+                <option>Ease Download</option>
               </select>
               <input id="releaseMailVersion" class="text-input" placeholder="New version, e.g. 1.4" required style="width:180px;">
             </div>
             <textarea id="releaseMailNotes" class="text-input" rows="3" placeholder="What's new (one point per line)"></textarea>
-            <input id="releaseMailUrl" class="text-input" type="url" required value="https://ease-creative-suite.b-cdn.net/index.html">
+            <input id="releaseMailUrl" class="text-input" type="url" required value="https://easecreativesuite.com/">
             <div class="text-hint">Goes to every customer with a confirmed email who hasn't unsubscribed, from your connected Gmail, up to 450 a day.</div>
             <div style="display:flex;gap:8px;">
               <button type="submit" class="btn btn-primary btn-sm">Send emails</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="toggleReleaseMailForm(false)">Cancel</button>
             </div>
           </form>
-        </div>
-
-        <!-- 8 Summary KPI Cards -->
-        <div class="kpi-grid">
-          <!-- Card 1: Total Registered Users -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-blue">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Total Registered Users</span>
-              <div class="kpi-value" id="kpiTotalUsers">-</div>
-              <span class="kpi-hint">All unique customers</span>
-            </div>
-          </div>
-
-          <!-- Card 2: Active Subscriptions -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-emerald">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Active Subscriptions</span>
-              <div class="kpi-value" id="kpiActiveSubs">-</div>
-              <span class="kpi-hint">Valid active access</span>
-            </div>
-          </div>
-
-          <!-- Card 3: Expiring Soon -->
-          <div class="kpi-card kpi-warning">
-            <div class="kpi-icon icon-amber">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Expiring Soon</span>
-              <div class="kpi-value text-amber" id="kpiExpiringSoon">-</div>
-              <span class="kpi-hint">Within next 7 days</span>
-            </div>
-          </div>
-
-          <!-- Card 4: Expired Subscriptions -->
-          <div class="kpi-card kpi-danger">
-            <div class="kpi-icon icon-red">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Expired Subscriptions</span>
-              <div class="kpi-value text-red" id="kpiExpiredSubs">-</div>
-              <span class="kpi-hint">Past expiration date</span>
-            </div>
-          </div>
-
-          <!-- Card 5: Today's Earnings -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-teal">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Today's Earnings</span>
-              <div class="kpi-value text-teal" id="kpiTodayEarnings">$0.00</div>
-              <span class="kpi-hint" id="kpiTodayTxCount">0 verified payments</span>
-            </div>
-          </div>
-
-          <!-- Card 6: This Month's Earnings -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-indigo">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">This Month's Earnings</span>
-              <div class="kpi-value text-indigo" id="kpiMonthEarnings">$0.00</div>
-              <span class="kpi-hint" id="kpiMonthTxCount">0 verified payments</span>
-            </div>
-          </div>
-
-          <!-- Card 7: Lifetime Revenue -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-purple">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Lifetime Revenue</span>
-              <div class="kpi-value text-purple" id="kpiLifetimeRev">$0.00</div>
-              <span class="kpi-hint">Net recorded collections</span>
-            </div>
-          </div>
-
-          <!-- Card 8: Lifetime Pro Users -->
-          <div class="kpi-card">
-            <div class="kpi-icon icon-gold">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-            </div>
-            <div class="kpi-meta">
-              <span class="kpi-label">Lifetime Pro Users</span>
-              <div class="kpi-value text-gold" id="kpiLifetimePro">-</div>
-              <span class="kpi-hint">Permanent $200 licences</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Live User Presence & Connectivity Banner (Who is Online vs Uses Offline) -->
-        <div class="card app-breakdown-card mb-24" style="margin-bottom: 24px; border-left: 4px solid #10b981;">
-          <div class="card-header flex-between">
-            <div>
-              <h2 class="card-title" style="display:flex; align-items:center; gap:8px;">
-                <span class="pulse-dot"></span> Live User Presence
-              </h2>
-              <p class="card-subtitle">Customers with Photobook Designer or Ease Select open right now (apps check in every 5 minutes)</p>
-            </div>
-            <div class="flex-gap">
-              <button class="btn btn-secondary btn-xs" id="btnGoToUsersOnline">View Online Users &rarr;</button>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="breakdown-chips-grid">
-              <!-- Chip 1: Online Now -->
-              <div class="chip-card chip-online" id="chipPresenceOnline" title="Click to filter users currently active online">
-                <div class="chip-top">
-                  <span class="chip-badge badge-online"><span class="pulse-dot"></span> Online Now</span>
-                  <span class="chip-count text-emerald" id="countPresenceOnline">-</span>
-                </div>
-                <div class="chip-title">Active Live Users</div>
-                <div class="chip-desc">Heartbeat ping received within last 10 minutes</div>
-              </div>
-
-              <!-- Chip 3: Currently Offline -->
-              <div class="chip-card chip-offline" id="chipPresenceOffline" title="Click to filter disconnected/inactive users">
-                <div class="chip-top">
-                  <span class="chip-badge badge-offline">⚪ Offline</span>
-                  <span class="chip-count text-muted" id="countPresenceOffline">-</span>
-                </div>
-                <div class="chip-title">Currently Disconnected</div>
-                <div class="chip-desc">Applications closed or no recent heartbeat</div>
-              </div>
-
-              <!-- Chip 4: Active Today -->
-              <div class="chip-card chip-recent" id="chipPresenceRecent" title="Click to see users seen today">
-                <div class="chip-top">
-                  <span class="chip-badge badge-recent">🔵 Active Today</span>
-                  <span class="chip-count text-blue" id="countPresenceRecent">-</span>
-                </div>
-                <div class="chip-title">Active Within 24h</div>
-                <div class="chip-desc">Connected at least once today</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- App Subscription Model Breakdown Banner (Both Apps vs Independent Subscriptions) -->
-        <div class="card app-breakdown-card mb-24" style="margin-bottom: 24px;">
-          <div class="card-header flex-between">
-            <div>
-              <h2 class="card-title">App Subscription Breakdown &bull; Both Apps vs Independent Subscriptions</h2>
-              <p class="card-subtitle">Monitor customers using both products together vs independent single-app subscriptions</p>
-            </div>
-            <button class="btn btn-secondary btn-xs" id="btnGoToUsersBoth">View Both Apps Users &rarr;</button>
-          </div>
-          <div class="card-body">
-            <div class="breakdown-chips-grid">
-              <!-- Chip 1: Both Apps (All Models) -->
-              <div class="chip-card chip-both" id="chipFilterBoth">
-                <div class="chip-top">
-                  <span class="chip-badge badge-purple">Both Apps</span>
-                  <span class="chip-count" id="countBothAppsTotal">-</span>
-                </div>
-                <div class="chip-title">Total Using Both Apps</div>
-                <div class="chip-desc">Bundle ($3) + Lifetime ($200) + Dual Independent</div>
-              </div>
-
-              <!-- Chip 2: Independent Photobook -->
-              <div class="chip-card chip-pb" id="chipFilterPb">
-                <div class="chip-top">
-                  <span class="chip-badge badge-blue">Independent App</span>
-                  <span class="chip-count" id="countIndPhotobook">-</span>
-                </div>
-                <div class="chip-title">Photobook (Independent)</div>
-                <div class="chip-desc">Single-app standalone subscriptions ($2.45/mo)</div>
-              </div>
-
-              <!-- Chip 3: Independent Ease Select -->
-              <div class="chip-card chip-es" id="chipFilterEs">
-                <div class="chip-top">
-                  <span class="chip-badge badge-teal">Independent App</span>
-                  <span class="chip-count" id="countIndEaseSelect">-</span>
-                </div>
-                <div class="chip-title">Ease Select (Independent)</div>
-                <div class="chip-desc">Single-app standalone subscriptions ($2.45/mo)</div>
-              </div>
-
-              <!-- Chip 4: Dual Independent Subscriptions -->
-              <div class="chip-card chip-dual" id="chipFilterDual">
-                <div class="chip-top">
-                  <span class="chip-badge badge-indigo">2 Separate Subs</span>
-                  <span class="chip-count" id="countBothDualInd">-</span>
-                </div>
-                <div class="chip-title">Dual Independent (2 Subs)</div>
-                <div class="chip-desc">Customers paying separate subs for each app</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Revenue Chart Card -->
-        <div class="card chart-card">
-          <div class="card-header flex-between">
-            <div>
-              <h2 class="card-title">Daily Revenue Overview</h2>
-              <p class="card-subtitle">Verified daily earnings across the calendar month</p>
-            </div>
-            <div class="chart-controls flex-gap">
-              <button class="btn btn-secondary btn-xs" id="btnPrevMonth">&larr; Prev Month</button>
-              <span class="current-month-display" id="chartMonthLabel">Current Month</span>
-              <button class="btn btn-secondary btn-xs" id="btnNextMonth">Next Month &rarr;</button>
-            </div>
-          </div>
-          <div class="card-body">
-            <!-- Chart Container -->
-            <div class="chart-wrapper" id="revenueChartContainer">
-              <div class="chart-svg-host" id="chartSvgHost"></div>
-            </div>
-            <div class="chart-legend flex-between">
-              <div class="flex-gap legend-items">
-                <span class="legend-dot dot-photobook"></span> Photobook Designer ($2.45)
-                <span class="legend-dot dot-bundle"></span> Dual Bundle ($3.00)
-                <span class="legend-dot dot-ease"></span> Ease Select ($2.45)
-                <span class="legend-dot dot-life"></span> Lifetime Pro ($200.00)
-              </div>
-              <div class="month-stat-summary" id="chartStatSummary">
-                Total Month Net: <strong>$0.00</strong>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Recent Transactions Strip -->
-        <div class="card mt-20">
-          <div class="card-header flex-between">
-            <div>
-              <h3 class="card-title">Latest Verified Transactions</h3>
-              <p class="card-subtitle">Real-time incoming payment events</p>
-            </div>
-            <button class="btn btn-link btn-sm" id="btnViewAllTxns">View All Transactions &rarr;</button>
-          </div>
-          <div class="table-responsive">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Date &amp; Time</th>
-                  <th>Customer</th>
-                  <th>Product / Package</th>
-                  <th>Amount</th>
-                  <th>Provider</th>
-                  <th>Reference</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="recentTransactionsBody">
-                <tr><td colspan="7" class="text-center text-muted">Loading transactions...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      
-        <!-- Live Login Activity Feed -->
-        <div class="card" id="cardRecentLogins" style="margin-top:20px;">
-          <div class="card-header flex-between">
-            <div>
-              <h2 class="card-title">🔐 Live Login Activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;"><span class="pulse-dot"></span> Live</span></h2>
-              <p class="card-subtitle">Every sign-in to Photobook Designer &amp; Ease Select, in real time. "User Alerted" shows whether a sign-in email was sent (needs email sending set up).</p>
-            </div>
-            <span class="text-muted" id="loginCountLabel" style="font-size:0.8rem;">-</span>
-          </div>
-          <div class="table-responsive">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Time (UTC)</th>
-                  <th>Customer</th>
-                  <th>Email</th>
-                  <th>App</th>
-                  <th>Device</th>
-                  <th>Method</th>
-                  <th>User Alerted</th>
-                </tr>
-              </thead>
-              <tbody id="recentLoginsBody">
-                <tr><td colspan="7" class="text-center text-muted">Loading login activity...</td></tr>
-              </tbody>
-            </table>
-          </div>
         </div>
       </section>
 
@@ -417,8 +210,7 @@
         <div class="card">
           <div class="card-header flex-between flex-wrap gap-12">
             <div>
-              <h2 class="card-title">User Management</h2>
-              <p class="card-subtitle">Inspect registered customers, subscription status, and payment records</p>
+              <h2 class="card-title">Customers</h2>
             </div>
             <div class="flex-gap">
               <button class="btn btn-secondary btn-sm" id="btnExportUsersCsv">
@@ -436,99 +228,43 @@
           <div class="filters-bar">
             <div class="search-box">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input type="text" id="userSearchInput" placeholder="Search customer name, email, or account ID...">
+              <input type="text" id="userSearchInput" placeholder="Search name or email…">
             </div>
 
-            <!-- Product Filter -->
             <div class="filter-item">
-              <label for="filterProduct">Product:</label>
-              <select id="filterProduct" class="select-control">
-                <option value="all">All Products</option>
-                <option value="photobook">Smart Ease Photobook Designer</option>
-                <option value="ease_select">Ease Select</option>
-                <option value="both">Both Products (Bundle / Pro)</option>
-                <option value="none">Free / Unlicensed</option>
+              <label for="filterShow">Show:</label>
+              <select id="filterShow" class="select-control">
+                <option value="all">Everyone</option>
+                <option value="active">With a plan now</option>
+                <option value="expiring_soon">Plan ending in 7 days</option>
+                <option value="expired">Plan ended</option>
+                <option value="free">Never had a plan</option>
+                <option value="online">Using an app now</option>
               </select>
             </div>
-
-            <!-- Subscription Model (Both Apps vs Independent) Filter -->
-            <div class="filter-item">
-              <label for="filterSubModel">Subscription Model:</label>
-              <select id="filterSubModel" class="select-control highlight-select">
-                <option value="all">All Models (Both &amp; Independent)</option>
-                <optgroup label="Both Applications">
-                  <option value="both">Both Apps &bull; All Models</option>
-                  <option value="both_bundle">Both Apps &bull; Dual Bundle ($3.00)</option>
-                  <option value="both_lifetime">Both Apps &bull; Lifetime Pro ($200.00)</option>
-                  <option value="both_independent">Both Apps &bull; Dual Independent Subs (2 Separate)</option>
-                </optgroup>
-                <optgroup label="Independent Single-App Subscriptions">
-                  <option value="independent">All Independent Subscriptions</option>
-                  <option value="independent_photobook">Independent &bull; Photobook Designer ($2.45)</option>
-                  <option value="independent_ease_select">Independent &bull; Ease Select ($2.45)</option>
-                </optgroup>
-                <optgroup label="Unlicensed">
-                  <option value="free">Free / Unlicensed</option>
-                </optgroup>
-              </select>
-            </div>
-
-            <!-- Status Filter -->
-            <div class="filter-item">
-              <label for="filterStatus">Status:</label>
-              <select id="filterStatus" class="select-control">
-                <option value="all">All Statuses</option>
-                <option value="active">Active Subscriptions</option>
-                <option value="expiring_soon">Expiring within 7 Days</option>
-                <option value="expired">Expired Subscriptions</option>
-                <option value="lifetime">Lifetime Pro</option>
-                <option value="free">Free / Unlicensed</option>
-              </select>
-            </div>
-
-            <!-- Connectivity & Presence Filter (Online vs Uses Offline) -->
-            <div class="filter-item">
-              <label for="filterConnection">Connectivity:</label>
-              <select id="filterConnection" class="select-control highlight-select">
-                <option value="all">All Presence States</option>
-                <option value="online">🟢 Online Now (Active Session)</option>
-                <option value="offline">⚪ Currently Offline / Disconnected</option>
-                <option value="online_mode">🔵 Uses Online Sync</option>
-              </select>
-            </div>
-
-            <button class="btn btn-secondary btn-sm" id="btnResetUserFilters">Reset Filters</button>
           </div>
 
-          <!-- Users Table -->
+          <!-- Customers Table -->
           <div class="table-responsive">
             <table class="data-table users-table">
               <thead>
                 <tr>
-                  <th>Full Name</th>
-                  <th>Email / Customer ID</th>
-                  <th>Smart Ease Account ID</th>
-                  <th>Presence &amp; Mode</th>
-                  <th>Subscription Model</th>
-                  <th>Product Owned</th>
-                  <th>Package Name</th>
-                  <th>Subscription Start</th>
-                  <th>Subscription Expiry</th>
+                  <th>Customer</th>
+                  <th>Plan</th>
+                  <th>Ends</th>
                   <th>Status</th>
-                  <th>Amount Paid</th>
-                  <th>Last Payment</th>
-                  <th>Next Renewal</th>
-                  <th>Actions</th>
+                  <th>Last seen</th>
+                  <th class="num">Paid</th>
                 </tr>
               </thead>
               <tbody id="usersTableBody">
-                <tr><td colspan="14" class="text-center text-muted">Loading users...</td></tr>
+                <tr><td colspan="6" class="text-center text-muted">Loading customers…</td></tr>
               </tbody>
             </table>
           </div>
           <div class="table-footer flex-between">
-            <span class="text-muted" id="userCountSummary">Showing 0 users</span>
-            <span class="text-hint">Click any user row to view complete subscription &amp; payment history</span>
+            <span class="text-muted" id="userCountSummary">&nbsp;</span>
+            <span class="text-hint">Click a customer to open them</span>
           </div>
         </div>
       </section>
@@ -539,8 +275,8 @@
       <section id="tab-packages" class="tab-panel">
         <div class="card">
           <div class="card-header">
-            <h2 class="card-title">Product &amp; Package Management</h2>
-            <p class="card-subtitle">Plans customers can buy by card, with customer counts and revenue per plan</p>
+            <h2 class="card-title">Plans</h2>
+            <p class="card-subtitle">What customers can buy, with how many have each plan</p>
           </div>
 
           <div class="packages-grid" id="packagesGrid">
@@ -917,6 +653,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=2.5"></script>
+  <script src="/static/app.js?v=3.0"></script>
 </body>
 </html>
