@@ -382,6 +382,41 @@ function livePlans(u) {
   return (u.user_subscriptions || []).filter(s => LIVE_STATUSES.includes(s.status) && s.payment_status === 'Verified');
 }
 
+// ---- Real money only ----
+// A payment counts as money only when it is finished (Verified), is not free access given from
+// the console (Admin Grant, $0), and has money left after refunds.
+function isFreeGrant(t) {
+  return String(t.payment_provider || '').toLowerCase() === 'admin grant'
+    || (t.payment_status === 'Verified' && !(Number(t.amount) > 0));
+}
+function paidAmount(t) {
+  return Math.max(0, (Number(t.amount) || 0) - (Number(t.refund_amount) || 0));
+}
+function isRealPayment(t) {
+  return t.payment_status === 'Verified' && Number(t.is_verified ?? 1) === 1 && !isFreeGrant(t) && paidAmount(t) > 0;
+}
+// A live plan the customer actually paid for (free access from the console has amount_paid 0).
+function paidLivePlans(u) {
+  return livePlans(u).filter(s => Number(s.amount_paid) > 0);
+}
+function realPaymentsOf(userId) {
+  return (state.txns || []).filter(t => t.user_id === userId && isRealPayment(t));
+}
+function totalPaidBy(userId) {
+  return realPaymentsOf(userId).reduce((sum, t) => sum + paidAmount(t), 0);
+}
+function ugMonthKey(ts) {  // "2026-11" in Uganda time
+  const d = parseServerTime(ts);
+  return d ? ugDay(d).slice(0, 7) : '';
+}
+async function ensureTxns() {
+  if (state.txnsLoaded) return;
+  try {
+    const res = await fetch('/api/v1/transactions');
+    if (res.ok) { state.txns = await res.json(); state.txnsLoaded = true; }
+  } catch (_) {}
+}
+
 // One plain answer per customer: which plan, when it ends, and a status.
 function planSummary(u) {
   const live = livePlans(u);
@@ -389,10 +424,11 @@ function planSummary(u) {
   if (live.length) {
     const lifetime = live.some(s => s.status === 'Lifetime' || !s.expiry_date);
     const ends = lifetime ? null : live.map(s => String(s.expiry_date)).sort().slice(-1)[0];
+    const paid = live.some(s => Number(s.amount_paid) > 0);
     return {
       names: [...new Set(live.map(s => s.product_or_package || 'Plan'))].join(' + '),
-      ends, lifetime,
-      status: live.every(s => s.status === 'Expiring Soon') ? 'soon' : 'active'
+      ends, lifetime, paid,
+      status: live.every(s => s.status === 'Expiring Soon') ? 'soon' : (paid ? 'active' : 'free')
     };
   }
   if (subs.length) {
@@ -407,7 +443,8 @@ function planSummary(u) {
 
 function planStatusBadge(status) {
   return {
-    active: '<span class="badge badge-active">Active</span>',
+    active: '<span class="badge badge-active">Paying</span>',
+    free: '<span class="badge badge-blue">Free access</span>',
     soon: '<span class="badge badge-warning">Ends soon</span>',
     ended: '<span class="badge badge-danger">Ended</span>',
     pending: '<span class="badge badge-warning">Payment not finished</span>',
@@ -462,20 +499,28 @@ async function loadDashboardData() {
     if (!mRes.ok) throw new Error('Failed to fetch dashboard metrics');
     const m = await mRes.json();
     if (uRes.ok) state.allUsers = await uRes.json();
-    if (tRes.ok) state.txns = await tRes.json();
+    if (tRes.ok) { state.txns = await tRes.json(); state.txnsLoaded = true; }
 
     const users = state.allUsers || [];
     const withPlan = users.filter(u => livePlans(u).length);
+    const paying = users.filter(u => paidLivePlans(u).length);
+    const freeOnly = withPlan.length - paying.length;
     const online = users.filter(u => u.is_online);
     const newToday = users.filter(u => isTodayUG(u.registered_date));
 
+    // Money: only finished, real payments, counted by Uganda date.
+    const thisMonth = ugDay(new Date()).slice(0, 7);
+    const real = (state.txns || []).filter(isRealPayment);
+    const monthTotal = real.filter(t => ugMonthKey(t.transaction_date) === thisMonth).reduce((s, t) => s + paidAmount(t), 0);
+    const todayTotal = real.filter(t => isTodayUG(t.transaction_date)).reduce((s, t) => s + paidAmount(t), 0);
+
     setText('kpiTotalUsers', users.length || m.total_registered_users || 0);
     setText('kpiNewToday', newToday.length ? `${newToday.length} new today` : 'None new today');
-    setText('kpiWithPlan', withPlan.length);
-    setText('kpiOnlineNow', `${online.length} using an app now`);
+    setText('kpiWithPlan', paying.length);
+    setText('kpiOnlineNow', `${freeOnly ? `+${freeOnly} with free access · ` : ''}${online.length} using an app now`);
     setText('kpiExpiringSoon', users.filter(u => planSummary(u).status === 'soon').length);
-    setText('kpiMonthEarnings', fmtUSD(m.this_month_earnings));
-    setText('kpiTodayEarnings', `Today: ${fmtUSD(m.today_earnings)}`);
+    setText('kpiMonthEarnings', fmtUSD(monthTotal));
+    setText('kpiTodayEarnings', `Today: ${fmtUSD(todayTotal)}`);
 
     renderAttention(newToday);
     renderPlansInUse(withPlan);
@@ -501,6 +546,7 @@ function renderAttention(newToday) {
     }
   });
   (state.txns || []).forEach(t => {
+    if (String(t.payment_provider || '').toLowerCase() === 'admin grant') return;
     const d = parseServerTime(t.transaction_date);
     const ageDays = d ? (now - d.getTime()) / 86400000 : 99;
     const who = escapeHtml(t.customer_name || t.customer_email || 'A customer');
@@ -533,14 +579,23 @@ function renderAttention(newToday) {
 function renderPlansInUse(withPlan) {
   const body = byId('plansInUseBody');
   if (!body) return;
+  // Per plan: customers who paid for it, and customers given it free.
   const counts = {};
   withPlan.forEach(u => {
-    new Set(livePlans(u).map(s => s.product_or_package || 'Plan')).forEach(name => { counts[name] = (counts[name] || 0) + 1; });
+    const byName = {};
+    livePlans(u).forEach(s => {
+      const name = s.product_or_package || 'Plan';
+      byName[name] = byName[name] || Number(s.amount_paid) > 0;
+    });
+    Object.entries(byName).forEach(([name, paid]) => {
+      counts[name] = counts[name] || { paid: 0, free: 0 };
+      counts[name][paid ? 'paid' : 'free'] += 1;
+    });
   });
-  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const rows = Object.entries(counts).sort((a, b) => (b[1].paid - a[1].paid) || (b[1].free - a[1].free));
   body.innerHTML = rows.length
-    ? rows.map(([name, n]) => `<tr><td>${escapeHtml(name)}</td><td class="num"><strong>${n}</strong></td></tr>`).join('')
-    : '<tr><td colspan="2" class="text-center text-muted">No customer has a plan right now.</td></tr>';
+    ? rows.map(([name, c]) => `<tr><td>${escapeHtml(name)}</td><td class="num"><strong>${c.paid}</strong></td><td class="num text-muted">${c.free || '-'}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="text-center text-muted">No customer has a plan right now.</td></tr>';
 }
 
 function renderOnlineByApp(online) {
@@ -561,11 +616,13 @@ function renderActivity(freshIds) {
   const body = byId('activityBody');
   if (!body) return;
   const rows = [];
-  (state.txns || []).filter(t => t.payment_status === 'Verified').slice(0, 15).forEach(t => rows.push({
+  (state.txns || []).filter(t => isRealPayment(t) || (isFreeGrant(t) && t.payment_status === 'Verified')).slice(0, 15).forEach(t => rows.push({
     when: t.transaction_date, user: t.user_id,
     name: t.customer_name || t.customer_email || 'Customer',
-    what: `<span class="badge badge-active">Paid ${fmtUSD(t.amount)}</span>`,
-    details: [t.product_or_package, t.payment_provider].filter(Boolean).map(escapeHtml).join(' &middot; ')
+    what: isRealPayment(t)
+      ? `<span class="badge badge-active">Paid ${fmtUSD(paidAmount(t))}</span>`
+      : '<span class="badge badge-blue">Given free access</span>',
+    details: [t.product_or_package, isRealPayment(t) ? t.payment_provider : 'from the console'].filter(Boolean).map(escapeHtml).join(' &middot; ')
   }));
   (state.logins || []).forEach(l => rows.push({
     when: l.login_time, user: l.user_id, fresh: freshIds && freshIds.has(l.id),
@@ -590,14 +647,29 @@ function renderActivity(freshIds) {
 
 async function loadRevenueChart() {
   try {
-    const res = await fetch(`/api/v1/dashboard/chart?year=${state.chartYear}&month=${state.chartMonth}`);
-    if (!res.ok) throw new Error('Failed to load chart');
-    const data = await res.json();
+    // Built from the real payments themselves, by Uganda date (same numbers as the rest of the console).
+    await ensureTxns();
+    const y = state.chartYear, mo = state.chartMonth;
+    const key = `${y}-${String(mo).padStart(2, '0')}`;
+    const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    const daily = Array.from({ length: daysInMonth }, (_, i) => ({
+      day: i + 1, date: `${key}-${String(i + 1).padStart(2, '0')}`, total: 0, count: 0
+    }));
+    (state.txns || []).filter(isRealPayment).forEach(t => {
+      const d = parseServerTime(t.transaction_date);
+      if (!d) return;
+      const day = ugDay(d);
+      if (day.slice(0, 7) !== key) return;
+      const slot = daily[parseInt(day.slice(8, 10), 10) - 1];
+      slot.total += paidAmount(t);
+      slot.count += 1;
+    });
+    const total = daily.reduce((s, d) => s + d.total, 0);
+    document.getElementById('chartMonthLabel').textContent =
+      new Date(Date.UTC(y, mo - 1, 15)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    document.getElementById('chartStatSummary').innerHTML = `Total <strong>${fmtUSD(total)}</strong>`;
 
-    document.getElementById('chartMonthLabel').textContent = data.month_label;
-    document.getElementById('chartStatSummary').innerHTML = `Total <strong>${fmtUSD(data.total_revenue)}</strong>`;
-
-    renderSvgRevenueChart(data.daily);
+    renderSvgRevenueChart(daily);
   } catch (err) {
     console.error('Chart load error:', err);
   }
@@ -668,7 +740,8 @@ function initUsers() {
 // "Show" is worked out here from each customer's plans, so it always matches the Dashboard numbers.
 const SHOW_FILTERS = {
   all: () => true,
-  active: u => ['active', 'soon'].includes(planSummary(u).status),
+  active: u => paidLivePlans(u).length > 0,
+  free_access: u => livePlans(u).length > 0 && !paidLivePlans(u).length,
   expiring_soon: u => planSummary(u).status === 'soon',
   expired: u => planSummary(u).status === 'ended',
   free: u => planSummary(u).status === 'none',
@@ -679,7 +752,7 @@ async function loadUsersData() {
   const search = byId('userSearchInput')?.value || '';
   const show = byId('filterShow')?.value || 'all';
   try {
-    const res = await fetch(`/api/v1/users?${new URLSearchParams({ search })}`);
+    const [res] = await Promise.all([fetch(`/api/v1/users?${new URLSearchParams({ search })}`), ensureTxns()]);
     if (!res.ok) throw new Error('Failed to load customers');
     state.users = await res.json();
     renderUsersTable(state.users.filter(SHOW_FILTERS[show] || SHOW_FILTERS.all));
@@ -712,7 +785,7 @@ function renderUsersTable(users) {
         <td class="nowrap">${escapeHtml(ends)}</td>
         <td>${planStatusBadge(p.status)}</td>
         <td>${seen}${neverSeen ? '' : `<div class="cell-sub">${escapeHtml(appShort(u.last_app))}</div>`}</td>
-        <td class="num">${fmtUSD(u.amount_paid)}</td>
+        <td class="num">${fmtUSD(totalPaidBy(u.id))}</td>
       </tr>`;
   }).join('');
 }
@@ -729,7 +802,10 @@ function getStatusBadge(status) {
   return `<span class="badge badge-neutral">${escapeHtml(status || 'No plan')}</span>`;
 }
 
-function paymentBadge(status) {
+function paymentBadge(t) {
+  const status = t.payment_status;
+  if (isFreeGrant(t) && status === 'Verified') return '<span class="badge badge-blue">Free access</span>';
+  if (Number(t.refund_amount) > 0 && paidAmount(t) === 0) return '<span class="badge badge-danger">Refunded</span>';
   if (status === 'Verified') return '<span class="badge badge-active">Paid</span>';
   if (status === 'Pending') return '<span class="badge badge-warning">Not finished</span>';
   if (status === 'Failed') return '<span class="badge badge-danger">Failed</span>';
@@ -755,8 +831,9 @@ async function openUserDetail(userId) {
     const txns = data.transactions || [];
     const activePass = subs.filter(s => s.payment_status === 'Verified' && LIVE_STATUSES.includes(s.status));
     const planText = activePass.length
-      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong><span class="text-muted">, ${s.expiry_date ? 'until ' + escapeHtml(fmtDate(s.expiry_date)) : 'never ends'}</span>`).join('<br>')
+      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong><span class="text-muted">, ${s.expiry_date ? 'until ' + escapeHtml(fmtDate(s.expiry_date)) : 'never ends'}${Number(s.amount_paid) > 0 ? '' : ' (free access)'}</span>`).join('<br>')
       : '<span class="text-red">No plan. The apps are locked for this customer.</span>';
+    const realTotal = txns.filter(isRealPayment).reduce((s, t) => s + paidAmount(t), 0);
     const lastApp = appShort(u.last_app || u.source_app);
     const seenText = u.is_online
       ? `Using ${escapeHtml(lastApp || 'an app')} now`
@@ -770,7 +847,7 @@ async function openUserDetail(userId) {
         <div><div class="cs-label">Plan</div><div class="cs-value">${planText}</div></div>
         <div><div class="cs-label">Last seen</div><div class="cs-value">${seenText}</div></div>
         <div><div class="cs-label">Customer since</div><div class="cs-value">${escapeHtml(fmtDate(u.registered_date))}</div></div>
-        <div><div class="cs-label">Signed up from</div><div class="cs-value">${escapeHtml(appShort(u.source_app) || '-')}</div></div>
+        <div><div class="cs-label">Paid in total</div><div class="cs-value"><strong>${fmtUSD(realTotal)}</strong> <span class="text-muted">from ${txns.filter(isRealPayment).length} payment${txns.filter(isRealPayment).length === 1 ? '' : 's'}</span></div></div>
       </div>
 
       <div class="pass-panel">
@@ -795,9 +872,9 @@ async function openUserDetail(userId) {
             <tr>
               <td class="nowrap">${escapeHtml(fmtWhen(t.transaction_date))}</td>
               <td>${escapeHtml(t.product_or_package || '-')}</td>
-              <td class="num"><strong>${fmtUSD(t.amount)}</strong></td>
-              <td>${escapeHtml(t.payment_provider || '-')}</td>
-              <td>${paymentBadge(t.payment_status)}</td>
+              <td class="num"><strong>${isFreeGrant(t) ? 'Free' : fmtUSD(t.amount)}</strong></td>
+              <td>${escapeHtml(isFreeGrant(t) ? 'Console' : (t.payment_provider || '-'))}</td>
+              <td>${paymentBadge(t)}</td>
             </tr>`).join('') : '<tr><td colspan="5" class="text-center text-muted">No payments yet</td></tr>'}
           </tbody>
         </table>
@@ -898,9 +975,10 @@ function initPackages() {
 
 async function loadPackagesData() {
   try {
-    const res = await fetch('/api/v1/packages');
+    const [res, uRes] = await Promise.all([fetch('/api/v1/packages'), fetch('/api/v1/users'), ensureTxns()]);
     if (!res.ok) throw new Error('Failed to load packages');
     state.packages = await res.json();
+    if (uRes.ok) state.allUsers = await uRes.json();
     renderPackagesGrid(state.packages);
   } catch (err) {
     console.error('Packages error:', err);
@@ -916,6 +994,10 @@ function renderPackagesGrid(pkgs) {
   grid.innerHTML = sorted.map(p => {
     const options = Array.isArray(p.options) ? p.options : [];
     const onSale = p.for_sale !== false && options.length > 0;
+    // Real figures: customers paying for this plan now, and money actually received for it.
+    const payingNow = (state.allUsers || []).filter(u => paidLivePlans(u).some(s => s.package_id === p.id)).length;
+    const freeNow = (state.allUsers || []).filter(u => livePlans(u).some(s => s.package_id === p.id && !(Number(s.amount_paid) > 0))).length;
+    const earned = (state.txns || []).filter(t => t.package_id === p.id && isRealPayment(t)).reduce((s, t) => s + paidAmount(t), 0);
     return `
       <div class="pkg-card ${onSale ? '' : 'highlight'}">
         <div class="pkg-type-badge ${onSale ? 'pkg-type-recurring' : 'pkg-type-lifetime'}">
@@ -924,11 +1006,11 @@ function renderPackagesGrid(pkgs) {
         <h3 class="pkg-title">${escapeHtml(p.name)}</h3>
         ${onSale
           ? `<div style="display:flex;flex-direction:column;gap:4px;margin:8px 0;">${options.map(o =>
-              `<div style="display:flex;justify-content:space-between;font-size:0.9rem;"><span>${o.months} months</span><strong>${fmtUSD(o.price)}</strong></div>`).join('')}</div>`
+              `<div style="display:flex;justify-content:space-between;font-size:0.9rem;"><span>${escapeHtml(o.label || (o.months + ' months'))}</span><strong>${fmtUSD(o.price)}</strong></div>`).join('')}</div>`
           : `<p class="pkg-desc">Can still be given from Record Payment &rarr; Free access.</p>`}
         <div class="pkg-stats-strip">
-          <div>Customers: <strong>${p.customer_count || 0}</strong></div>
-          <div>Total Revenue: <strong>${fmtUSD(p.total_revenue)}</strong></div>
+          <div>Paying now: <strong>${payingNow}</strong>${freeNow ? ` <span class="text-muted">(+${freeNow} free)</span>` : ''}</div>
+          <div>Received all time: <strong>${fmtUSD(earned)}</strong></div>
         </div>
       </div>
     `;
@@ -990,7 +1072,9 @@ function renderSubscriptionsTable(subs) {
         <td>${escapeHtml(isLifetime ? 'Permanent / Lifetime' : (s.expiry_date || '-'))}</td>
         <td><span class="badge badge-neutral">${escapeHtml(s.billing_interval)}</span></td>
         <td>${getStatusBadge(s.status)}</td>
-        <td><span class="badge ${s.payment_status === 'Verified' ? 'badge-active' : 'badge-danger'}">${escapeHtml(s.payment_status)}</span></td>
+        <td>${s.payment_status === 'Verified' && !(Number(s.amount_paid) > 0)
+          ? '<span class="badge badge-blue">Free access</span>'
+          : `<span class="badge ${s.payment_status === 'Verified' ? 'badge-active' : 'badge-danger'}">${escapeHtml(s.payment_status === 'Verified' ? `Paid ${fmtUSD(s.amount_paid)}` : s.payment_status)}</span>`}</td>
         <td>${escapeHtml(s.next_renewal_date || (isLifetime ? 'N/A' : '-'))}</td>
         <td>${escapeHtml(s.last_successful_payment || '-')}</td>
         <td><code>${escapeHtml(s.payment_transaction_ref || '-')}</code></td>
@@ -1020,126 +1104,83 @@ async function cancelSub(subId) {
 // 5. DAILY & MONTHLY EARNINGS
 // ==========================================
 function initRevenue() {
-  const datePicker = document.getElementById('dailyDatePicker');
-  const btnToday = document.getElementById('btnTodayDate');
-  const monthPicker = document.getElementById('monthlyMonthPicker');
-  const filterTx = document.getElementById('filterTxProvider');
-
-  if (datePicker) {
-    datePicker.value = state.dailyDate;
-    datePicker.addEventListener('change', () => {
-      state.dailyDate = datePicker.value;
-      loadDailyRevenue();
-    });
-  }
-
-  if (btnToday) {
-    btnToday.addEventListener('click', () => {
-      state.dailyDate = new Date().toISOString().split('T')[0];
-      if (datePicker) datePicker.value = state.dailyDate;
-      loadDailyRevenue();
-    });
-  }
-
+  const monthPicker = byId('monthlyMonthPicker');
   if (monthPicker) {
-    monthPicker.value = state.monthlyMonth;
-    monthPicker.addEventListener('change', () => {
-      state.monthlyMonth = monthPicker.value;
-      loadMonthlyRevenue();
-    });
+    monthPicker.value = ugDay(new Date()).slice(0, 7);
+    monthPicker.addEventListener('change', renderEarnings);
   }
-
-  if (filterTx) {
-    filterTx.addEventListener('change', () => {
-      loadAllTransactions(filterTx.value);
-    });
-  }
+  byId('filterTxProvider')?.addEventListener('change', renderEarnings);
+  openCustomerOnClick(byId('allTransactionsTableBody'));
 }
 
+// Earnings are worked out from the payments themselves: only finished, real payments count as money.
 async function loadRevenueData() {
-  loadDailyRevenue();
-  loadMonthlyRevenue();
-  loadAllTransactions();
-}
-
-async function loadDailyRevenue() {
   try {
-    const res = await fetch(`/api/v1/revenue/daily?date=${state.dailyDate}`);
-    if (!res.ok) throw new Error('Daily revenue error');
-    const d = await res.json();
-
-    document.getElementById('dailyTotalVerified').textContent = fmtUSD(d.total_verified_payments);
-    document.getElementById('dailyTxCount').textContent = `${d.successful_transactions_count} successful transactions`;
-    document.getElementById('dailyRevPhotobook').textContent = fmtUSD(d.revenue_photobook);
-    document.getElementById('dailyRevEaseSelect').textContent = fmtUSD(d.revenue_ease_select);
-    document.getElementById('dailyRevCombined').textContent = fmtUSD(d.revenue_combined_packages);
-    document.getElementById('dailyRevLifetime').textContent = fmtUSD(d.revenue_lifetime_pro);
-    const dss = document.getElementById('dailyRevSchoolSync');
-    if (dss) dss.textContent = fmtUSD(d.revenue_school_sync || 0);
+    const res = await fetch('/api/v1/transactions');
+    if (!res.ok) throw new Error('Could not load payments');
+    state.txns = await res.json();
+    state.txnsLoaded = true;
   } catch (err) {
-    console.error('Daily revenue error:', err);
+    console.error('Earnings error:', err);
   }
+  renderEarnings();
 }
 
-async function loadMonthlyRevenue() {
-  const [yearStr, monthStr] = state.monthlyMonth.split('-');
-  try {
-    const res = await fetch(`/api/v1/revenue/monthly?year=${parseInt(yearStr)}&month=${parseInt(monthStr)}`);
-    if (!res.ok) throw new Error('Monthly revenue error');
-    const m = await res.json();
-
-    document.getElementById('monthGrossCollections').textContent = fmtUSD(m.total_verified_payments);
-    document.getElementById('monthRefunds').textContent = fmtUSD(m.refunds_and_chargebacks);
-    document.getElementById('monthProcessingFees').textContent = fmtUSD(m.processing_fees);
-    document.getElementById('monthNetRevenue').textContent = fmtUSD(m.net_recorded_revenue);
-
-    document.getElementById('mRevPhotobook').textContent = fmtUSD(m.revenue_by_product.photobook);
-    document.getElementById('mRevEaseSelect').textContent = fmtUSD(m.revenue_by_product.ease_select);
-    document.getElementById('mRevBundle').textContent = fmtUSD(m.revenue_by_product.combined);
-    document.getElementById('mRevLifetime').textContent = fmtUSD(m.revenue_by_product.lifetime);
-    const mss = document.getElementById('mRevSchoolSync');
-    if (mss) mss.textContent = fmtUSD(m.revenue_by_product.school_sync || 0);
-
-    document.getElementById('mRevRecurring').textContent = fmtUSD(m.revenue_recurring_subscriptions);
-    document.getElementById('mRevLifetimeType').textContent = fmtUSD(m.revenue_lifetime_purchases);
-    document.getElementById('mTotalTransactions').textContent = m.total_successful_transactions;
-  } catch (err) {
-    console.error('Monthly revenue error:', err);
-  }
+function txnKind(t) {
+  if (isRealPayment(t)) return 'paid';
+  if (t.payment_status === 'Verified' && isFreeGrant(t)) return 'free';
+  if (t.payment_status === 'Pending') return 'pending';
+  if (t.payment_status === 'Failed') return 'failed';
+  return 'other';
 }
 
-async function loadAllTransactions(providerFilter = 'all') {
-  try {
-    const res = await fetch(`/api/v1/transactions?provider=${providerFilter}`);
-    if (!res.ok) throw new Error('Transactions error');
-    const txns = await res.json();
-    renderAllTransactionsTable(txns);
-  } catch (err) {
-    console.error('All transactions error:', err);
-  }
-}
+function renderEarnings() {
+  const month = byId('monthlyMonthPicker')?.value || ugDay(new Date()).slice(0, 7);
+  const inMonth = (state.txns || []).filter(t => ugMonthKey(t.transaction_date) === month);
+  const paid = inMonth.filter(isRealPayment);
+  const total = paid.reduce((s, t) => s + paidAmount(t), 0);
+  const refunds = inMonth.reduce((s, t) => s + (Number(t.refund_amount) || 0), 0);
+  const label = new Date(`${month}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-function renderAllTransactionsTable(txns) {
-  const tbody = document.getElementById('allTransactionsTableBody');
-  if (!tbody) return;
+  setText('earnTotal', fmtUSD(total));
+  setText('earnCount', `${paid.length} payment${paid.length === 1 ? '' : 's'} in ${label}`);
+  setText('earnPayers', new Set(paid.map(t => t.user_id)).size);
+  setText('earnRefunds', fmtUSD(refunds));
+  setText('earnFree', inMonth.filter(t => txnKind(t) === 'free').length);
 
-  if (!txns || txns.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted">No transactions found</td></tr>';
-    return;
-  }
+  const group = (keyOf) => {
+    const g = {};
+    paid.forEach(t => {
+      const k = keyOf(t) || 'Other';
+      g[k] = g[k] || { n: 0, sum: 0 };
+      g[k].n += 1;
+      g[k].sum += paidAmount(t);
+    });
+    return Object.entries(g).sort((a, b) => b[1].sum - a[1].sum);
+  };
+  const groupRows = (rows) => rows.length
+    ? rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td class="num">${v.n}</td><td class="num"><strong>${fmtUSD(v.sum)}</strong></td></tr>`).join('')
+    : '<tr><td colspan="3" class="text-center text-muted">No payments this month</td></tr>';
+  const planBox = byId('earnByPlan');
+  if (planBox) planBox.innerHTML = groupRows(group(t => t.product_or_package));
+  const methodBox = byId('earnByMethod');
+  if (methodBox) methodBox.innerHTML = groupRows(group(t => t.payment_provider === 'Manual' ? 'Cash / bank (recorded by you)' : t.payment_provider));
 
-  tbody.innerHTML = txns.map(t => `
-    <tr>
-      <td>${escapeHtml(t.transaction_date)}</td>
-      <td><strong>${escapeHtml(t.customer_name || 'Customer')}</strong><br><small class="text-muted">${escapeHtml(t.customer_email || t.smart_ease_account_id || '')}</small></td>
-      <td>${escapeHtml(t.product_or_package)}</td>
-      <td><strong>${fmtUSD(t.amount)}</strong></td>
-      <td><strong class="text-emerald">${fmtUSD(t.net_amount)}</strong></td>
-      <td><span class="badge ${t.payment_status === 'Verified' ? 'badge-active' : 'badge-danger'}">${escapeHtml(t.payment_status)}</span></td>
-      <td><span class="badge badge-neutral">${escapeHtml(t.payment_provider)}</span></td>
-      <td><code>${escapeHtml(t.transaction_reference)}</code></td>
-    </tr>
-  `).join('');
+  const show = byId('filterTxProvider')?.value || 'paid';
+  const names = { paid: 'Paid', pending: 'Not finished', failed: 'Failed', free: 'Free access', all: 'All payments' };
+  setText('earnPaymentsTitle', `${names[show] || 'Payments'} in ${label}`);
+  const list = show === 'all' ? inMonth : inMonth.filter(t => txnKind(t) === show);
+  const body = byId('allTransactionsTableBody');
+  if (!body) return;
+  body.innerHTML = list.length ? list.map(t => `
+    <tr data-user="${escapeHtml(t.user_id || '')}" class="clickable">
+      <td class="nowrap">${escapeHtml(fmtWhen(t.transaction_date))}</td>
+      <td><strong>${escapeHtml(t.customer_name || 'Customer')}</strong><div class="cell-sub">${escapeHtml(t.customer_email || '')}</div></td>
+      <td>${escapeHtml(t.product_or_package || '-')}</td>
+      <td class="num"><strong>${txnKind(t) === 'free' ? 'Free' : fmtUSD(txnKind(t) === 'paid' ? paidAmount(t) : t.amount)}</strong></td>
+      <td>${escapeHtml(txnKind(t) === 'free' ? 'Console' : (t.payment_provider === 'Manual' ? 'Cash / bank' : (t.payment_provider || '-')))}</td>
+      <td>${paymentBadge(t)}</td>
+    </tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted">Nothing here for this month</td></tr>';
 }
 
 // ==========================================
@@ -1205,7 +1246,10 @@ function initModals() {
     if (pkgSelect && state.packages && state.packages.length > 0) {
       pkgSelect.innerHTML = state.packages.map(p => {
         const lifetime = p.billing_type === 'one_time' || p.billing_interval === 'lifetime';
-        return `<option value="${escapeHtml(p.id)}" data-price="0">${escapeHtml(p.name)}${lifetime ? ' (lifetime, no days needed)' : ''}</option>`;
+        // Fill in the plan's real 1-month price; the admin can change it to what was actually received.
+        const firstOption = Array.isArray(p.options) && p.options.length ? p.options[0] : null;
+        const price = firstOption ? Number(firstOption.price) || 0 : 0;
+        return `<option value="${escapeHtml(p.id)}" data-price="${price}">${escapeHtml(p.name)}${lifetime ? ' (never ends)' : ''}</option>`;
       }).join('');
     }
 
@@ -1261,6 +1305,11 @@ function initModals() {
 
     if (!userId) {
       showToast('Please select a customer', 'error');
+      return;
+    }
+    // A payment must have the real amount received; $0 is only for free access.
+    if (provider !== 'Admin Grant' && !(amount > 0)) {
+      showToast('Enter the amount you actually received, or choose "Free access".', 'error');
       return;
     }
 

@@ -86,7 +86,7 @@
             <span class="kpi-hint" id="kpiNewToday">&nbsp;</span>
           </button>
           <button type="button" class="kpi-card dash-kpi" data-go="users:active">
-            <span class="kpi-label">With a plan now</span>
+            <span class="kpi-label">Paying customers</span>
             <span class="kpi-value text-emerald" id="kpiWithPlan">-</span>
             <span class="kpi-hint" id="kpiOnlineNow">&nbsp;</span>
           </button>
@@ -111,8 +111,8 @@
             <div class="card-header"><h2 class="card-title">Plans in use</h2></div>
             <div class="table-responsive">
               <table class="data-table">
-                <thead><tr><th>Plan</th><th class="num">Customers</th></tr></thead>
-                <tbody id="plansInUseBody"><tr><td colspan="2" class="text-center text-muted">Loading…</td></tr></tbody>
+                <thead><tr><th>Plan</th><th class="num">Paying</th><th class="num">Free</th></tr></thead>
+                <tbody id="plansInUseBody"><tr><td colspan="3" class="text-center text-muted">Loading…</td></tr></tbody>
               </table>
             </div>
             <div class="dash-online" id="onlineByApp"></div>
@@ -235,7 +235,8 @@
               <label for="filterShow">Show:</label>
               <select id="filterShow" class="select-control">
                 <option value="all">Everyone</option>
-                <option value="active">With a plan now</option>
+                <option value="active">Paying now</option>
+                <option value="free_access">Free access</option>
                 <option value="expiring_soon">Plan ending in 7 days</option>
                 <option value="expired">Plan ended</option>
                 <option value="free">Never had a plan</option>
@@ -365,146 +366,84 @@
       <!-- TAB 5: DAILY AND MONTHLY EARNINGS              -->
       <!-- ============================================== -->
       <section id="tab-revenue" class="tab-panel">
-        <!-- Daily Earnings Breakdown -->
         <div class="card">
           <div class="card-header flex-between flex-wrap gap-12">
-            <div>
-              <h2 class="card-title">Daily Earnings Breakdown</h2>
-              <p class="card-subtitle">Verified payments received on selected date</p>
-            </div>
+            <h2 class="card-title">Earnings</h2>
             <div class="flex-gap align-center">
-              <label for="dailyDatePicker" class="date-label">Inspect Date:</label>
-              <input type="date" id="dailyDatePicker" class="date-control">
-              <button class="btn btn-secondary btn-sm" id="btnTodayDate">Today</button>
-            </div>
-          </div>
-          <div class="card-body">
-            <div class="earnings-grid">
-              <div class="earn-box">
-                <span class="earn-label">Total Verified Today</span>
-                <span class="earn-val text-teal" id="dailyTotalVerified">$0.00</span>
-                <span class="earn-sub" id="dailyTxCount">0 successful transactions</span>
-              </div>
-              <div class="earn-box">
-                <span class="earn-label">Photobook Designer</span>
-                <span class="earn-val" id="dailyRevPhotobook">$0.00</span>
-                <span class="earn-sub">$2.45 tier</span>
-              </div>
-              <div class="earn-box">
-                <span class="earn-label">Ease Select</span>
-                <span class="earn-val" id="dailyRevEaseSelect">$0.00</span>
-                <span class="earn-sub">$2.45 tier</span>
-              </div>
-              <div class="earn-box">
-                <span class="earn-label">Ease School Sync</span>
-                <span class="earn-val" id="dailyRevSchoolSync">$0.00</span>
-                <span class="earn-sub">sold separately</span>
-              </div>
-              <div class="earn-box">
-                <span class="earn-label">Combined Packages</span>
-                <span class="earn-val" id="dailyRevCombined">$0.00</span>
-                <span class="earn-sub">$3.00 bundle tier</span>
-              </div>
-              <div class="earn-box">
-                <span class="earn-label">Lifetime Pro</span>
-                <span class="earn-val text-gold" id="dailyRevLifetime">$0.00</span>
-                <span class="earn-sub">$200.00 permanent licence</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Monthly Earnings Breakdown -->
-        <div class="card mt-20">
-          <div class="card-header flex-between flex-wrap gap-12">
-            <div>
-              <h2 class="card-title">Monthly Earnings Breakdown</h2>
-              <p class="card-subtitle">Performance breakdown for selected calendar month</p>
-            </div>
-            <div class="flex-gap align-center">
-              <label for="monthlyMonthPicker" class="date-label">Select Month:</label>
+              <label for="monthlyMonthPicker" class="date-label">Month:</label>
               <input type="month" id="monthlyMonthPicker" class="date-control">
             </div>
           </div>
           <div class="card-body">
-            <div class="monthly-summary-cards">
-              <div class="summary-metric">
-                <span class="sm-label">Gross Collections</span>
-                <span class="sm-val text-indigo" id="monthGrossCollections">$0.00</span>
+            <div class="kpi-grid dash-kpis">
+              <div class="kpi-card dash-kpi">
+                <span class="kpi-label">Money received</span>
+                <span class="kpi-value text-teal" id="earnTotal">-</span>
+                <span class="kpi-hint" id="earnCount">&nbsp;</span>
               </div>
-              <div class="summary-metric">
-                <span class="sm-label">Refunds &amp; Chargebacks</span>
-                <span class="sm-val text-red" id="monthRefunds">$0.00</span>
+              <div class="kpi-card dash-kpi">
+                <span class="kpi-label">Customers who paid</span>
+                <span class="kpi-value" id="earnPayers">-</span>
+                <span class="kpi-hint">in this month</span>
               </div>
-              <div class="summary-metric">
-                <span class="sm-label">Processing Fees</span>
-                <span class="sm-val text-muted" id="monthProcessingFees">$0.00</span>
+              <div class="kpi-card dash-kpi">
+                <span class="kpi-label">Refunds</span>
+                <span class="kpi-value text-red" id="earnRefunds">-</span>
+                <span class="kpi-hint">already taken off</span>
               </div>
-              <div class="summary-metric highlight">
-                <span class="sm-label">Net Recorded Revenue</span>
-                <span class="sm-val text-emerald" id="monthNetRevenue">$0.00</span>
+              <div class="kpi-card dash-kpi">
+                <span class="kpi-label">Free access given</span>
+                <span class="kpi-value text-muted" id="earnFree">-</span>
+                <span class="kpi-hint">not counted as money</span>
               </div>
             </div>
-
-            <div class="monthly-breakdown-details mt-16">
-              <div class="breakdown-col">
-                <h4>Revenue by Product &amp; Package</h4>
-                <div class="breakdown-row"><span>Smart Ease Photobook:</span> <strong id="mRevPhotobook">$0.00</strong></div>
-                <div class="breakdown-row"><span>Ease Select:</span> <strong id="mRevEaseSelect">$0.00</strong></div>
-                <div class="breakdown-row"><span>Dual Bundle (+):</span> <strong id="mRevBundle">$0.00</strong></div>
-                <div class="breakdown-row"><span>Lifetime Pro:</span> <strong id="mRevLifetime">$0.00</strong></div>
-                <div class="breakdown-row"><span>Ease School Sync (separate):</span> <strong id="mRevSchoolSync">$0.00</strong></div>
+            <div class="dash-two" style="margin-bottom:0;">
+              <div>
+                <h4 class="cust-heading">By plan</h4>
+                <div class="table-responsive">
+                  <table class="data-table">
+                    <thead><tr><th>Plan</th><th class="num">Payments</th><th class="num">Amount</th></tr></thead>
+                    <tbody id="earnByPlan"><tr><td colspan="3" class="text-center text-muted">Loading…</td></tr></tbody>
+                  </table>
+                </div>
               </div>
-              <div class="breakdown-col">
-                <h4>Revenue by Billing Type</h4>
-                <div class="breakdown-row"><span>Recurring Subscriptions:</span> <strong id="mRevRecurring">$0.00</strong></div>
-                <div class="breakdown-row"><span>Lifetime Purchases:</span> <strong id="mRevLifetimeType">$0.00</strong></div>
-                <div class="breakdown-row"><span>Total Transactions:</span> <strong id="mTotalTransactions">0</strong></div>
+              <div>
+                <h4 class="cust-heading">By how they paid</h4>
+                <div class="table-responsive">
+                  <table class="data-table">
+                    <thead><tr><th>Method</th><th class="num">Payments</th><th class="num">Amount</th></tr></thead>
+                    <tbody id="earnByMethod"><tr><td colspan="3" class="text-center text-muted">Loading…</td></tr></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Transactions History Table -->
         <div class="card mt-20">
           <div class="card-header flex-between flex-wrap gap-12">
-            <div>
-              <h3 class="card-title">All Transactions</h3>
-              <p class="card-subtitle">Verified payment records with full audit trail</p>
-            </div>
-            <div class="flex-gap">
-              <select id="filterTxProvider" class="select-control">
-                <option value="all">All Providers</option>
-                <option value="Stripe">Stripe</option>
-                <option value="PayPal">PayPal</option>
-                <option value="Flutterwave">Flutterwave</option>
-                <option value="Pesapal">Pesapal</option>
-                <option value="Manual">Manual / Cash</option>
-              </select>
-            </div>
+            <h3 class="card-title" id="earnPaymentsTitle">Payments</h3>
+            <select id="filterTxProvider" class="select-control">
+              <option value="paid">Paid</option>
+              <option value="pending">Not finished</option>
+              <option value="failed">Failed</option>
+              <option value="free">Free access</option>
+              <option value="all">Everything</option>
+            </select>
           </div>
           <div class="table-responsive">
             <table class="data-table">
               <thead>
-                <tr>
-                  <th>Date &amp; Time</th>
-                  <th>Customer</th>
-                  <th>Product / Package</th>
-                  <th>Gross Amount</th>
-                  <th>Net Amount</th>
-                  <th>Payment Status</th>
-                  <th>Provider</th>
-                  <th>Transaction Reference</th>
-                </tr>
+                <tr><th>When</th><th>Customer</th><th>Plan</th><th class="num">Amount</th><th>How</th><th>Status</th></tr>
               </thead>
               <tbody id="allTransactionsTableBody">
-                <tr><td colspan="8" class="text-center text-muted">Loading transactions...</td></tr>
+                <tr><td colspan="6" class="text-center text-muted">Loading…</td></tr>
               </tbody>
             </table>
           </div>
+          <div class="table-footer"><span class="text-hint">Only finished, real payments count as money. Times are Uganda time.</span></div>
         </div>
       </section>
-
 
     </main>
   </div>
@@ -653,6 +592,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.0"></script>
+  <script src="/static/app.js?v=3.1"></script>
 </body>
 </html>
