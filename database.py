@@ -299,34 +299,62 @@ def seed_initial_packages(conn: sqlite3.Connection):
 
 # The 8 sample customers that seed_initial_data used to create (Rafia Pictures, Sarah Jenkins, ...).
 DEMO_USER_IDS = [f"USR-1000{i}" for i in range(1, 9)]
+# Test accounts created by mistake on the live server (.local addresses can't be real customers).
+TEST_ACCOUNT_EMAILS = ["customer@test.local", "admin@test.local"]
 
 
-def purge_demo_data(conn: sqlite3.Connection):
-    """Deletes the demo customers and their subscriptions, payments and login records from
-    SQLite and MongoDB. Safe to run on every start-up; does nothing once they're gone."""
-    marks = ",".join("?" * len(DEMO_USER_IDS))
-    cursor = conn.cursor()
-    sub_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM subscriptions WHERE user_id IN ({marks})", DEMO_USER_IDS)]
-    txn_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM transactions WHERE user_id IN ({marks})", DEMO_USER_IDS)]
-    login_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM user_logins WHERE user_id IN ({marks})", DEMO_USER_IDS)]
-    users_found = cursor.execute(f"SELECT COUNT(*) AS n FROM users WHERE id IN ({marks})", DEMO_USER_IDS).fetchone()["n"]
-
-    with conn:
-        conn.execute(f"DELETE FROM transactions WHERE user_id IN ({marks})", DEMO_USER_IDS)
-        conn.execute(f"DELETE FROM subscriptions WHERE user_id IN ({marks})", DEMO_USER_IDS)
-        conn.execute(f"DELETE FROM user_logins WHERE user_id IN ({marks})", DEMO_USER_IDS)
-        conn.execute(f"DELETE FROM user_presence_logs WHERE user_id IN ({marks})", DEMO_USER_IDS)
-        conn.execute(f"DELETE FROM users WHERE id IN ({marks})", DEMO_USER_IDS)
-
-    removed = {"users": 0, "subscriptions": 0, "transactions": 0, "user_logins": 0}
+def _purge_user_ids(conn: sqlite3.Connection) -> List[str]:
+    """Demo customer ids plus the ids of the test accounts, found in SQLite and MongoDB."""
+    ids = set(DEMO_USER_IDS)
+    marks = ",".join("?" * len(TEST_ACCOUNT_EMAILS))
+    for r in conn.execute(f"SELECT id FROM users WHERE LOWER(email) IN ({marks})", TEST_ACCOUNT_EMAILS):
+        ids.add(r["id"])
     try:
         from mongo_db import get_mongo_db
         db = get_mongo_db()
         if db is not None:
-            removed["transactions"] = db["transactions"].delete_many({"$or": [{"user_id": {"$in": DEMO_USER_IDS}}, {"_id": {"$in": txn_ids}}]}).deleted_count
-            removed["subscriptions"] = db["subscriptions"].delete_many({"$or": [{"user_id": {"$in": DEMO_USER_IDS}}, {"_id": {"$in": sub_ids}}]}).deleted_count
-            removed["user_logins"] = db["user_logins"].delete_many({"$or": [{"user_id": {"$in": DEMO_USER_IDS}}, {"_id": {"$in": login_ids}}]}).deleted_count
-            removed["users"] = db["users"].delete_many({"_id": {"$in": DEMO_USER_IDS}}).deleted_count
+            for d in db["users"].find({"email": {"$in": TEST_ACCOUNT_EMAILS}}, {"_id": 1}):
+                ids.add(d["_id"])
+    except Exception as e:
+        print(f"[DemoPurge] MongoDB lookup error: {e}")
+    return sorted(ids)
+
+
+def purge_demo_data(conn: sqlite3.Connection):
+    """Deletes the demo customers and the test accounts, with their subscriptions, payments, login
+    records, sessions and computers, from SQLite and MongoDB. Safe to run on every start-up;
+    does nothing once they're gone."""
+    user_ids = _purge_user_ids(conn)
+    marks = ",".join("?" * len(user_ids))
+    cursor = conn.cursor()
+    sub_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM subscriptions WHERE user_id IN ({marks})", user_ids)]
+    txn_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM transactions WHERE user_id IN ({marks})", user_ids)]
+    login_ids = [r["id"] for r in cursor.execute(f"SELECT id FROM user_logins WHERE user_id IN ({marks})", user_ids)]
+    users_found = cursor.execute(f"SELECT COUNT(*) AS n FROM users WHERE id IN ({marks})", user_ids).fetchone()["n"]
+
+    with conn:
+        conn.execute(f"DELETE FROM transactions WHERE user_id IN ({marks})", user_ids)
+        conn.execute(f"DELETE FROM subscriptions WHERE user_id IN ({marks})", user_ids)
+        conn.execute(f"DELETE FROM user_logins WHERE user_id IN ({marks})", user_ids)
+        conn.execute(f"DELETE FROM user_presence_logs WHERE user_id IN ({marks})", user_ids)
+        for table in ("sessions", "account_devices"):
+            try:
+                conn.execute(f"DELETE FROM {table} WHERE user_id IN ({marks})", user_ids)
+            except sqlite3.OperationalError:
+                pass  # table not created yet
+        conn.execute(f"DELETE FROM users WHERE id IN ({marks})", user_ids)
+
+    removed = {"users": 0, "subscriptions": 0, "transactions": 0, "user_logins": 0, "sessions": 0, "account_devices": 0}
+    try:
+        from mongo_db import get_mongo_db
+        db = get_mongo_db()
+        if db is not None:
+            removed["transactions"] = db["transactions"].delete_many({"$or": [{"user_id": {"$in": user_ids}}, {"_id": {"$in": txn_ids}}]}).deleted_count
+            removed["subscriptions"] = db["subscriptions"].delete_many({"$or": [{"user_id": {"$in": user_ids}}, {"_id": {"$in": sub_ids}}]}).deleted_count
+            removed["user_logins"] = db["user_logins"].delete_many({"$or": [{"user_id": {"$in": user_ids}}, {"_id": {"$in": login_ids}}]}).deleted_count
+            removed["sessions"] = db["sessions"].delete_many({"user_id": {"$in": user_ids}}).deleted_count
+            removed["account_devices"] = db["account_devices"].delete_many({"user_id": {"$in": user_ids}}).deleted_count
+            removed["users"] = db["users"].delete_many({"_id": {"$in": user_ids}}).deleted_count
     except Exception as e:
         print(f"[DemoPurge] MongoDB cleanup error: {e}")
 
