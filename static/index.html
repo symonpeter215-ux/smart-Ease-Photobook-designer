@@ -303,33 +303,24 @@
       <section id="tab-subscriptions" class="tab-panel">
         <div class="card">
           <div class="card-header flex-between flex-wrap gap-12">
-            <div>
-              <h2 class="card-title">Subscription Tracking</h2>
-              <p class="card-subtitle">Real-time lifecycle monitoring, status determination, and renewal management</p>
-            </div>
+            <h2 class="card-title">Subscriptions</h2>
             <div class="flex-gap align-center flex-wrap">
               <div class="filter-item">
-                <label for="filterSubAccessType">Access Model:</label>
-                <select id="filterSubAccessType" class="select-control highlight-select">
-                  <option value="all">All Models</option>
-                  <option value="independent">All Independent Subscriptions</option>
-                  <option value="independent_photobook">Independent &bull; Photobook ($2.45)</option>
-                  <option value="independent_ease_select">Independent &bull; Ease Select ($2.45)</option>
-                  <option value="bundle">Both Apps &bull; Dual Bundle ($3.00)</option>
-                  <option value="lifetime">Both Apps &bull; Lifetime Pro ($200.00)</option>
+                <label for="filterSubStatus">Show:</label>
+                <select id="filterSubStatus" class="select-control">
+                  <option value="running">Running now</option>
+                  <option value="soon">Ending in 7 days</option>
+                  <option value="ended">Ended</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="all">Everything</option>
                 </select>
               </div>
               <div class="filter-item">
-                <label for="filterSubStatus">Status:</label>
-                <select id="filterSubStatus" class="select-control">
-                  <option value="all">All Statuses</option>
-                  <option value="Active">Active</option>
-                  <option value="Expiring Soon">Expiring Soon</option>
-                  <option value="Expired">Expired</option>
-                  <option value="Lifetime">Lifetime</option>
-                  <option value="Cancelled">Cancelled</option>
-                  <option value="Payment Pending">Payment Pending</option>
-                  <option value="Payment Failed">Payment Failed</option>
+                <label for="filterSubAccessType">Kind:</label>
+                <select id="filterSubAccessType" class="select-control">
+                  <option value="all">Paid and free</option>
+                  <option value="paid">Paid only</option>
+                  <option value="free">Free access only</option>
                 </select>
               </div>
             </div>
@@ -339,25 +330,23 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Subscription ID</th>
                   <th>Customer</th>
-                  <th>Product / Package</th>
-                  <th>Access Model</th>
-                  <th>Start Date &amp; Time</th>
-                  <th>Expiry Date &amp; Time</th>
-                  <th>Billing Interval</th>
-                  <th>Subscription Status</th>
-                  <th>Payment Status</th>
-                  <th>Next Renewal</th>
-                  <th>Last Payment</th>
-                  <th>Tx Reference</th>
-                  <th>Actions</th>
+                  <th>Plan</th>
+                  <th>Started</th>
+                  <th>Ends</th>
+                  <th>Status</th>
+                  <th>Paid</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody id="subscriptionsTableBody">
-                <tr><td colspan="12" class="text-center text-muted">Loading subscriptions...</td></tr>
+                <tr><td colspan="7" class="text-center text-muted">Loading…</td></tr>
               </tbody>
             </table>
+          </div>
+          <div class="table-footer flex-between">
+            <span class="text-muted" id="subCountSummary">&nbsp;</span>
+            <span class="text-hint">Click a customer to open them</span>
           </div>
         </div>
       </section>
@@ -592,6 +581,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.1"></script>
+  <script src="/static/app.js?v=3.2"></script>
 </body>
 </html>

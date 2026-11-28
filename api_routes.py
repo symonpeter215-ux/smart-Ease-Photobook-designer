@@ -1271,19 +1271,27 @@ async def record_transaction(payload: Dict[str, Any] = Body(...)):
     tx_ref = payload.get("transaction_reference")
     status = payload.get("payment_status", "Verified")
     pkg_id = payload.get("package_id")
-    prod_name = payload.get("product_or_package", "Smart Ease License")
+    prod_name = payload.get("product_or_package")
 
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required")
+    # Unique ids (two payments in the same second used to clash and fail).
+    txn_id = f"TXN-{uuid.uuid4().hex[:8].upper()}"
     if not tx_ref:
-        tx_ref = f"TXN-{datetime.now().strftime('%y%m%d%H%M%S')}"
+        tx_ref = f"MANUAL-{uuid.uuid4().hex[:10].upper()}"
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    txn_id = f"TXN-{datetime.now().strftime('%y%m%d%H%M%S')}"
     fee = float(payload.get("fee_amount", 0.0))
     net = amount - fee
 
     conn = get_db_connection()
+    if not prod_name and pkg_id:
+        row = conn.execute("SELECT name FROM packages WHERE id = ?", (pkg_id,)).fetchone()
+        prod_name = row["name"] if row else None
+    prod_name = prod_name or "Smart Ease plan"
+    if conn.execute("SELECT 1 FROM transactions WHERE transaction_reference = ?", (tx_ref,)).fetchone():
+        conn.close()
+        raise HTTPException(status_code=409, detail="A payment with this reference is already recorded.")
     with conn:
         conn.execute("""
             INSERT INTO transactions (
@@ -1298,6 +1306,7 @@ async def record_transaction(payload: Dict[str, Any] = Body(...)):
             1 if status == "Verified" else 0,
             payload.get("notes", ""), now_str
         ))
+    sync_sqlite_to_mongo(conn)  # keep it in MongoDB so it survives a server restart
     conn.close()
     return {"status": "success", "transaction_id": txn_id}
 

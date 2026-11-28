@@ -1029,20 +1029,22 @@ function openEditPackageModal(id, name, price, desc) {
 // 4. SUBSCRIPTION TRACKING
 // ==========================================
 function initSubscriptions() {
-  const filterSub = document.getElementById('filterSubStatus');
-  const filterAccess = document.getElementById('filterSubAccessType');
-
-  const reload = () => {
-    loadSubscriptionsData(filterSub?.value || 'all', filterAccess?.value || 'all');
-  };
-
-  if (filterSub) filterSub.addEventListener('change', reload);
-  if (filterAccess) filterAccess.addEventListener('change', reload);
+  byId('filterSubStatus')?.addEventListener('change', () => renderSubscriptionsTable(state.subscriptions));
+  byId('filterSubAccessType')?.addEventListener('change', () => renderSubscriptionsTable(state.subscriptions));
+  const body = byId('subscriptionsTableBody');
+  openCustomerOnClick(body);
+  // Cancel buttons carry only the subscription id; clicks on them don't open the customer.
+  body?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-cancel-sub]');
+    if (!btn) return;
+    e.stopPropagation();
+    cancelSub(btn.dataset.cancelSub);
+  }, true);
 }
 
-async function loadSubscriptionsData(statusFilter = 'all', accessFilter = 'all') {
+async function loadSubscriptionsData() {
   try {
-    const res = await fetch(`/api/v1/subscriptions?status_filter=${statusFilter}&access_type_filter=${accessFilter}`);
+    const res = await fetch('/api/v1/subscriptions?status_filter=all');
     if (!res.ok) throw new Error('Failed to load subscriptions');
     state.subscriptions = await res.json();
     renderSubscriptionsTable(state.subscriptions);
@@ -1051,52 +1053,55 @@ async function loadSubscriptionsData(statusFilter = 'all', accessFilter = 'all')
   }
 }
 
-function renderSubscriptionsTable(subs) {
-  const tbody = document.getElementById('subscriptionsTableBody');
-  if (!tbody) return;
+const SUB_SHOW = {
+  running: s => LIVE_STATUSES.includes(s.status) && s.payment_status === 'Verified',
+  soon: s => s.status === 'Expiring Soon' && s.payment_status === 'Verified',
+  ended: s => s.status === 'Expired',
+  cancelled: s => s.status === 'Cancelled',
+  all: () => true
+};
 
-  if (!subs || subs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="13" class="text-center text-muted">No subscriptions found</td></tr>';
+function renderSubscriptionsTable(subs) {
+  const tbody = byId('subscriptionsTableBody');
+  if (!tbody) return;
+  const show = SUB_SHOW[byId('filterSubStatus')?.value] || SUB_SHOW.running;
+  const kind = byId('filterSubAccessType')?.value || 'all';
+  const isFree = s => !(Number(s.amount_paid) > 0);
+  const list = (subs || []).filter(show).filter(s => kind === 'all' || (kind === 'free' ? isFree(s) : !isFree(s)));
+  setText('subCountSummary', `${list.length} subscription${list.length === 1 ? '' : 's'}`);
+
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Nothing here.</td></tr>';
     return;
   }
-
-  tbody.innerHTML = subs.map(s => {
-    const isLifetime = s.status === 'Lifetime' || s.billing_interval === 'lifetime';
+  tbody.innerHTML = list.map(s => {
+    const lifetime = s.status === 'Lifetime' || !s.expiry_date;
+    const paid = s.payment_status === 'Verified' && !isFree(s)
+      ? `<strong>${fmtUSD(s.amount_paid)}</strong>`
+      : (s.payment_status === 'Verified' ? '<span class="badge badge-blue">Free access</span>' : paymentBadge(s));
     return `
-      <tr>
-        <td><code>${escapeHtml(s.id)}</code></td>
-        <td><strong>${escapeHtml(s.customer_name)}</strong><br><small class="text-muted">${escapeHtml(s.customer_email || s.customer_account_id)}</small></td>
-        <td>${escapeHtml(s.product_or_package)}</td>
-        <td><span class="badge ${s.access_badge || 'badge-neutral'}">${escapeHtml(s.access_type_label || '-')}</span></td>
-        <td>${escapeHtml(s.start_date)}</td>
-        <td>${escapeHtml(isLifetime ? 'Permanent / Lifetime' : (s.expiry_date || '-'))}</td>
-        <td><span class="badge badge-neutral">${escapeHtml(s.billing_interval)}</span></td>
+      <tr data-user="${escapeHtml(s.user_id)}" class="clickable">
+        <td><strong>${escapeHtml(s.customer_name || '-')}</strong><div class="cell-sub">${escapeHtml(s.customer_email || '')}</div></td>
+        <td>${escapeHtml(s.product_or_package || '-')}</td>
+        <td class="nowrap">${escapeHtml(fmtDate(s.start_date))}</td>
+        <td class="nowrap">${escapeHtml(lifetime ? 'Never' : fmtDate(s.expiry_date))}</td>
         <td>${getStatusBadge(s.status)}</td>
-        <td>${s.payment_status === 'Verified' && !(Number(s.amount_paid) > 0)
-          ? '<span class="badge badge-blue">Free access</span>'
-          : `<span class="badge ${s.payment_status === 'Verified' ? 'badge-active' : 'badge-danger'}">${escapeHtml(s.payment_status === 'Verified' ? `Paid ${fmtUSD(s.amount_paid)}` : s.payment_status)}</span>`}</td>
-        <td>${escapeHtml(s.next_renewal_date || (isLifetime ? 'N/A' : '-'))}</td>
-        <td>${escapeHtml(s.last_successful_payment || '-')}</td>
-        <td><code>${escapeHtml(s.payment_transaction_ref || '-')}</code></td>
-        <td>
-          ${s.status === 'Cancelled' ? '<span class="text-muted">Cancelled</span>' : `
-            <button class="btn btn-secondary btn-xs text-red" onclick="cancelSub('${escapeHtml(s.id)}')">Cancel</button>
-          `}
-        </td>
-      </tr>
-    `;
+        <td>${paid}</td>
+        <td>${s.status === 'Cancelled' || s.status === 'Expired' ? '' :
+          `<button class="btn btn-secondary btn-xs text-red" data-cancel-sub="${escapeHtml(s.id)}">Cancel</button>`}</td>
+      </tr>`;
   }).join('');
 }
 
 async function cancelSub(subId) {
-  if (!confirm('Are you sure you want to cancel this customer subscription?')) return;
+  if (!confirm('Cancel this subscription now? The customer loses this plan the next time their app goes online.')) return;
   try {
-    const res = await fetch(`/api/v1/subscriptions/${subId}/cancel`, { method: 'POST' });
-    if (!res.ok) throw new Error('Cancellation failed');
-    showToast('Subscription cancelled successfully', 'info');
+    const res = await fetch(`/api/v1/subscriptions/${encodeURIComponent(subId)}/cancel`, { method: 'POST' });
+    if (!res.ok) throw new Error('Could not cancel it');
+    showToast('Subscription cancelled.', 'info');
     loadSubscriptionsData();
   } catch (err) {
-    showToast(err.message, 'error');
+    showToast(escapeHtml(err.message), 'error');
   }
 }
 
