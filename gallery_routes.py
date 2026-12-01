@@ -73,6 +73,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+@router.get("/google-web-config")
+async def google_web_config():
+    """Google's web sign-in button needs the *Web application* client (the one with authorized JavaScript
+    origins such as https://easecreativesuite.com). /auth/google/config prefers the desktop client, which
+    Google refuses on web pages ("no registered origin"). Client IDs are public, so this is safe to share."""
+    web_id = "".join((os.environ.get("GOOGLE_CLIENT_ID") or "").split())
+    return {"enabled": bool(web_id), "clientId": web_id}
+
+
 # ---------------------------------------------------------------------------
 # Record store: MongoDB on Render, a SQLite table when running locally
 # ---------------------------------------------------------------------------
