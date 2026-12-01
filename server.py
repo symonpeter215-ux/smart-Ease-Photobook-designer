@@ -19,6 +19,7 @@ if BASE_DIR not in sys.path:
 
 from database import init_db
 from api_routes import router as api_router
+from gallery_routes import router as gallery_router
 
 # Initialize database
 init_db()
@@ -40,6 +41,7 @@ app.add_middleware(
 
 # Mount API
 app.include_router(api_router)
+app.include_router(gallery_router)  # Ease Gallery client photo delivery
 
 # Mount static frontend (Subscription & Revenue Manager Admin Console)
 STATIC_DIR = os.path.join(BASE_DIR, "static")
