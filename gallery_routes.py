@@ -17,6 +17,7 @@ Environment:
   GALLERY_MAX_BYTES_PER_ACCOUNT storage allowance per photographer (default 5 GB)
 """
 
+import asyncio
 import json
 import os
 import re
@@ -161,21 +162,64 @@ def _require_file_storage():
         raise HTTPException(status_code=503, detail="Ease Gallery cloud storage is not switched on yet. Please try again later or contact Smart Ease support.")
 
 
-async def _store_file(path: str, data: bytes, content_type: str):
+# At most 2 photos stream through this server at the same time. Each upload only ever holds one small
+# chunk in memory, so memory stays flat however large the photos are (the server once ran out of memory
+# when whole photos were read into memory, three at a time).
+_UPLOAD_SLOTS = asyncio.Semaphore(2)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+async def _stream_to_storage(path: str, request: Request, content_type: str, max_bytes: int) -> int:
+    """Passes the request body straight to Bunny (or a local file when testing). Returns the size."""
     _require_file_storage()
+    declared = int(request.headers.get("content-length") or 0)
+    if declared <= 0:
+        raise HTTPException(status_code=411, detail="The photo could not be read. Please try again.")
+    if declared > max_bytes:
+        raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+    size = 0
     key = _bunny_password()
-    if key:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.put(f"{BUNNY_STORAGE_URL}/{path}", content=data,
-                                    headers={"AccessKey": key, "Content-Type": content_type})
-        if resp.status_code not in (200, 201):
-            print(f"[EaseGallery] Bunny upload failed: {resp.status_code} {resp.text[:200]}")
-            raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
-        return
-    full = os.path.join(LOCAL_FILES_DIR, *path.split("/"))
-    os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "wb") as fh:
-        fh.write(data)
+    async with _UPLOAD_SLOTS:
+        if key:
+            async def chunks():
+                nonlocal size
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise _TooLarge()
+                    yield chunk
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=30.0)) as client:
+                    resp = await client.put(f"{BUNNY_STORAGE_URL}/{path}", content=chunks(), headers={
+                        "AccessKey": key, "Content-Type": content_type, "Content-Length": str(declared)})
+            except _TooLarge:
+                raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+            except httpx.HTTPError as e:
+                print(f"[EaseGallery] Bunny upload error: {e}")
+                raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
+            if resp.status_code not in (200, 201):
+                print(f"[EaseGallery] Bunny upload failed: {resp.status_code} {resp.text[:200]}")
+                raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
+        else:
+            full = os.path.join(LOCAL_FILES_DIR, *path.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            try:
+                with open(full, "wb") as fh:
+                    async for chunk in request.stream():
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise _TooLarge()
+                        fh.write(chunk)
+            except _TooLarge:
+                os.remove(full)
+                raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+    if size == 0:
+        await _remove_files([path])
+        raise HTTPException(status_code=400, detail="The photo file is empty.")
+    return size
 
 
 async def _remove_files(paths: List[str]):
@@ -459,24 +503,17 @@ async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[st
     if len(g.get("photos", [])) >= MAX_PHOTOS_PER_GALLERY:
         raise HTTPException(status_code=400, detail=f"This gallery already has {MAX_PHOTOS_PER_GALLERY} photos.")
     declared = int(request.headers.get("content-length") or 0)
-    if declared > MAX_PHOTO_BYTES:
-        raise HTTPException(status_code=413, detail="This photo is larger than 40 MB.")
-    data = await request.body()
-    if not data:
-        raise HTTPException(status_code=400, detail="The photo file is empty.")
-    if len(data) > MAX_PHOTO_BYTES:
-        raise HTTPException(status_code=413, detail="This photo is larger than 40 MB.")
     used = sum(p.get("size", 0) for x in _by_owner(GALLERIES, user["id"]) for p in x.get("photos", []))
-    if used + len(data) > _max_bytes_per_account():
+    if used + declared > _max_bytes_per_account():
         gb = _max_bytes_per_account() / 1024 ** 3
         raise HTTPException(status_code=413, detail=f"Your Ease Gallery storage ({gb:g} GB) is full. Delete old galleries to make room.")
 
     photo_id = secrets.token_urlsafe(6)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ALLOWED_TYPES[content_type]}"
-    await _store_file(path, data, content_type)
+    size = await _stream_to_storage(path, request, content_type, MAX_PHOTO_BYTES)
 
     clean_name = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"photo{ALLOWED_TYPES[content_type]}"
-    photo = {"id": photo_id, "path": path, "name": clean_name, "size": len(data), "type": content_type, "added_at": _now()}
+    photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": content_type, "added_at": _now()}
     # Re-read so two uploads finishing together don't overwrite each other's entry.
     g = _owned_gallery(gid, user)
     g.setdefault("photos", []).append(photo)
@@ -525,15 +562,8 @@ async def upload_studio_photo(request: Request, user: Dict[str, Any] = Depends(r
     content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=415, detail="Please choose a photo (JPG, PNG, WebP or HEIC).")
-    if int(request.headers.get("content-length") or 0) > MAX_STUDIO_PHOTO_BYTES:
-        raise HTTPException(status_code=413, detail="Please choose a photo smaller than 15 MB.")
-    data = await request.body()
-    if not data:
-        raise HTTPException(status_code=400, detail="The photo file is empty.")
-    if len(data) > MAX_STUDIO_PHOTO_BYTES:
-        raise HTTPException(status_code=413, detail="Please choose a photo smaller than 15 MB.")
     path = f"{FILES_PREFIX}/studio/{secrets.token_urlsafe(18)}{ALLOWED_TYPES[content_type]}"
-    await _store_file(path, data, content_type)
+    await _stream_to_storage(path, request, content_type, MAX_STUDIO_PHOTO_BYTES)
     doc = _get(STUDIOS, user["id"]) or {"_id": user["id"], "owner_id": user["id"], "profile": {}}
     old = doc.get("photo_path")
     doc.update({"photo_path": path, "updated_at": _now()})
