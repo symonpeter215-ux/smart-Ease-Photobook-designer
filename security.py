@@ -5,6 +5,7 @@ Smart Ease Subscription Manager - Security helpers
 - LivePay webhook signature verification and transaction status lookups
 """
 
+import base64
 import hashlib
 import hmac
 import os
@@ -253,4 +254,141 @@ async def livepay_transaction_status(reference: str, currency: str = "USD") -> O
         return resp.json()
     except Exception as e:
         print(f"[LivePay] transaction-status error: {e}")
+        return None
+
+
+# ==========================================
+# Whop (second payment provider, alongside LivePay)
+# ==========================================
+# Render env vars: WHOP_API_KEY (Account API key with checkout_configuration:create, payment:basic:read,
+# member:email:read), WHOP_ACCOUNT_ID (biz_...), WHOP_WEBHOOK_SECRET (ws_..., shown once when the webhook
+# is created). WHOP_BASE_URL can point at https://sandbox-api.whop.com/api/v1 for testing.
+
+WHOP_API_KEY = os.environ.get("WHOP_API_KEY", "").strip()
+WHOP_ACCOUNT_ID = os.environ.get("WHOP_ACCOUNT_ID", "").strip()
+WHOP_WEBHOOK_SECRET = os.environ.get("WHOP_WEBHOOK_SECRET", "").strip()
+WHOP_BASE_URL = (os.environ.get("WHOP_BASE_URL") or "https://api.whop.com/api/v1").strip().rstrip("/")
+WHOP_API_VERSION = (os.environ.get("WHOP_API_VERSION") or "2026-11-25").strip()
+
+
+def whop_configured() -> bool:
+    return bool(WHOP_API_KEY)
+
+
+def _whop_headers(idempotency_key: Optional[str] = None) -> Dict[str, str]:
+    h = {
+        "Authorization": f"Bearer {WHOP_API_KEY}",
+        "Content-Type": "application/json",
+        "Api-Version-Date": WHOP_API_VERSION,
+    }
+    if idempotency_key:
+        h["Idempotency-Key"] = idempotency_key[:255]
+    return h
+
+
+def _whop_signing_keys(secret: str):
+    """Whop uses Standard Webhooks with a `ws_...` secret. The docs don't pin down the exact key bytes,
+    so accept the forms Standard Webhooks implementations use. Every candidate is derived from the secret."""
+    keys = [secret.encode("utf-8")]
+    if "_" in secret:
+        rest = secret.split("_", 1)[1]
+        keys.append(rest.encode("utf-8"))
+        try:
+            keys.append(base64.b64decode(rest + "=" * (-len(rest) % 4), validate=True))
+        except Exception:
+            pass
+        try:
+            keys.append(bytes.fromhex(rest))
+        except ValueError:
+            pass
+    return [k for k in keys if k]
+
+
+def verify_whop_signature(headers: Dict[str, str], raw_body: bytes, max_age_seconds: int = 300) -> bool:
+    """Standard Webhooks: base64(HMAC-SHA256(key, f"{webhook-id}.{webhook-timestamp}.{raw body}"))
+    in the `webhook-signature` header as one or more space-separated `v1,<sig>` entries."""
+    if not WHOP_WEBHOOK_SECRET:
+        return False
+    lower = {k.lower(): v for k, v in headers.items()}
+    msg_id = (lower.get("webhook-id") or "").strip()
+    timestamp = (lower.get("webhook-timestamp") or "").strip()
+    sig_header = (lower.get("webhook-signature") or "").strip()
+    if not msg_id or not timestamp or not sig_header:
+        return False
+    try:
+        if abs(_utcnow().timestamp() - int(timestamp)) > max_age_seconds:
+            return False
+    except ValueError:
+        return False
+    received = [p.split(",", 1)[1] for p in sig_header.split() if p.startswith("v1,")]
+    if not received:
+        return False
+    signed = f"{msg_id}.{timestamp}.".encode("utf-8") + raw_body
+    for key in _whop_signing_keys(WHOP_WEBHOOK_SECRET):
+        expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode("ascii")
+        if any(hmac.compare_digest(expected, r) for r in received):
+            return True
+    return False
+
+
+async def whop_create_checkout(plan_id: str, metadata: Dict[str, Any], redirect_url: Optional[str],
+                               idempotency_key: str) -> Dict[str, Any]:
+    """Creates a Whop checkout configuration for an existing plan. Returns the Whop object (has purchase_url)."""
+    if not whop_configured():
+        raise HTTPException(status_code=503, detail="Whop payments are not configured on the server.")
+    body: Dict[str, Any] = {"variant_id": plan_id, "mode": "payment", "metadata": metadata}
+    if WHOP_ACCOUNT_ID:
+        body["account_id"] = WHOP_ACCOUNT_ID
+    if redirect_url:
+        body["redirect_url"] = redirect_url
+    async with httpx.AsyncClient(timeout=25.0) as client:
+        resp = await client.post(f"{WHOP_BASE_URL}/checkout_configurations", json=body,
+                                 headers=_whop_headers(idempotency_key))
+    try:
+        data = resp.json()
+    except Exception:
+        data = {"raw": resp.text}
+    if resp.status_code >= 400 or not data.get("purchase_url"):
+        print(f"[Whop] checkout_configurations failed ({resp.status_code}): {data}")
+        err = data.get("error") if isinstance(data.get("error"), dict) else {}
+        raise HTTPException(status_code=502, detail=err.get("message") or "Could not start Whop checkout. Please try again.")
+    return data
+
+
+async def whop_get_payment(payment_id: str) -> Optional[Dict[str, Any]]:
+    if not whop_configured() or not payment_id:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(f"{WHOP_BASE_URL}/payments/{payment_id}", headers=_whop_headers())
+        if resp.status_code >= 400:
+            print(f"[Whop] payment {payment_id} -> HTTP {resp.status_code}")
+            return None
+        return resp.json()
+    except Exception as e:
+        print(f"[Whop] get payment error: {e}")
+        return None
+
+
+async def whop_find_payment(reference: str, checkout_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Finds the payment made from one of our checkouts (by metadata.reference or checkout id) among recent
+    payments. Used when the website polls before (or without) the webhook arriving."""
+    if not whop_configured() or not reference:
+        return None
+    params: Dict[str, Any] = {"first": 50}
+    if WHOP_ACCOUNT_ID:
+        params["account_id"] = WHOP_ACCOUNT_ID
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(f"{WHOP_BASE_URL}/payments", params=params, headers=_whop_headers())
+        if resp.status_code >= 400:
+            print(f"[Whop] list payments -> HTTP {resp.status_code}: {resp.text[:300]}")
+            return None
+        for p in (resp.json() or {}).get("data") or []:
+            meta = p.get("metadata") or {}
+            if meta.get("reference") == reference or (checkout_id and p.get("checkout_configuration_id") == checkout_id):
+                return p
+        return None
+    except Exception as e:
+        print(f"[Whop] list payments error: {e}")
         return None

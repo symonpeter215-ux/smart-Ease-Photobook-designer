@@ -74,12 +74,14 @@ PLAN_BY_PACKAGE = {v["packageId"]: k for k, v in GALLERY_PLANS.items() if v["pac
 
 
 def _register_plan_prices():
-    """Lets the shared card checkout (/payments/card/checkout) sell the Ease Gallery plans: monthly only."""
+    """Lets the shared checkouts (card: /payments/card/checkout, Whop: /payments/whop/checkout) sell the
+    Ease Gallery plans with the same choices as the other apps: 1 month, 6 months (pay 5) and 1 year (pay 10)."""
     try:
         import api_routes
         for plan in GALLERY_PLANS.values():
             if plan["packageId"]:
-                api_routes.PLAN_OPTIONS.setdefault(plan["packageId"], [(1, float(plan["price"]))])
+                p = float(plan["price"])
+                api_routes.PLAN_OPTIONS.setdefault(plan["packageId"], [(1, p), (6, round(p * 5, 2)), (12, round(p * 10, 2))])
                 api_routes.PLAN_SORT_ORDER.setdefault(plan["packageId"], 20 + plan["price"])
     except Exception as e:  # the gallery still works; only paying for a plan would be unavailable
         print(f"[EaseGallery] Could not register plan prices: {e}")
@@ -114,8 +116,24 @@ def _user_plan(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _plans_for_sale() -> List[Dict[str, Any]]:
-    return [{"id": k, "name": v["name"], "price": v["price"], "gb": v["maxBytes"] // GB, "packageId": v["packageId"]}
-            for k, v in GALLERY_PLANS.items() if v["packageId"]]
+    """Plans with their month choices and which of them can also be paid with Whop (as on the website)."""
+    try:
+        import api_routes
+        from security import whop_configured
+        whop_on = whop_configured()
+    except Exception:
+        api_routes, whop_on = None, False
+    out = []
+    for k, v in GALLERY_PLANS.items():
+        if not v["packageId"]:
+            continue
+        options = [{"months": m, "price": p, "label": "1 month" if m == 1 else ("1 year" if m == 12 else f"{m} months")}
+                   for m, p in (api_routes.PLAN_OPTIONS.get(v["packageId"], []) if api_routes else [(1, v["price"])])]
+        whop_months = api_routes.whop_months_for(v["packageId"]) if (api_routes and whop_on and
+                                                                       hasattr(api_routes, "whop_months_for")) else []
+        out.append({"id": k, "name": v["name"], "price": v["price"], "gb": v["maxBytes"] // GB,
+                    "packageId": v["packageId"], "options": options, "whopMonths": whop_months})
+    return out
 
 
 def _upgrade_hint() -> str:
@@ -519,10 +537,26 @@ def _event_out(e: Dict[str, Any]) -> Dict[str, Any]:
             "read": bool(e.get("read")), "at": e.get("updated_at") or e.get("created_at", "")}
 
 
-def _studio_public(owner_id: str, request: Request) -> Dict[str, Any]:
+STUDIO_NOT_PUBLISHED = "This studio's page isn't published yet. Please contact the studio directly."
+
+
+def _studio_is_published(owner_id: str) -> bool:
+    """The public studio page (Home photos, About Us, Location, reviews) is part of a paid plan; on the free
+    trial the photographer can set it all up and preview it, but visitors don't see it."""
+    return _user_plan({"id": owner_id})["id"] != "free"
+
+
+def _studio_public(owner_id: str, request: Request, for_visitors: bool = False) -> Dict[str, Any]:
     s = _get(STUDIOS, owner_id) or {}
     photo = s.get("photo_path") or ""
-    return {"ownerId": owner_id, "profile": s.get("profile") or {},
+    profile = dict(s.get("profile") or {})
+    published = True
+    if for_visitors and not _studio_is_published(owner_id):
+        # Free trial: the client of the trial gallery gets the studio's WhatsApp number only.
+        published = False
+        profile = {k: v for k, v in profile.items() if k == "whatsapp"}
+        photo = ""
+    return {"ownerId": owner_id, "profile": profile, "published": published,
             "photoUrl": _file_url(photo, request) if photo else ""}
 
 
@@ -616,7 +650,7 @@ async def my_galleries(request: Request, user: Dict[str, Any] = Depends(require_
                  "clientGalleries": sum(1 for g in galleries if not g.get("is_portfolio"))},
         "plans": _plans_for_sale(),
         "galleries": [_gallery_out(g, request, owner_view=True) for g in galleries],
-        "studio": _studio_public(user["id"], request),
+        "studio": {**_studio_public(user["id"], request), "published": plan["id"] != "free"},
         "reviews": [_review_out(r) for r in reviews],
     }
 
@@ -923,6 +957,21 @@ async def delete_review(rid: str, user: Dict[str, Any] = Depends(require_user)):
 # Clients and visitors (no account)
 # ---------------------------------------------------------------------------
 
+def _cover_thumb_url(g: Dict[str, Any], request: Request) -> str:
+    """The small cover picture shown on the client's card before the PIN: the chosen cover, else the newest
+    photo (the same one the photographer's card shows). Watermarked galleries only ever show a watermarked copy."""
+    photos = g.get("photos", [])
+    chosen = next((p for p in photos if p["id"] == g.get("cover_photo_id")), None)
+    for p in ([chosen] if chosen else []) + list(reversed(photos)):
+        if _is_watermarked(g):
+            path = p.get("wmthumb_path") or p.get("wmpreview_path")
+        else:
+            path = p.get("thumb_path") or p.get("preview_path") or p.get("path")
+        if path:
+            return _file_url(path, request)
+    return ""
+
+
 @router.get("/public/gallery/{gid}")
 async def public_gallery_info(gid: str, request: Request):
     """What the client sees before entering the PIN: names only, no photos."""
@@ -930,9 +979,11 @@ async def public_gallery_info(gid: str, request: Request):
     if not g or g.get("is_portfolio"):
         raise HTTPException(status_code=404, detail="This gallery link is not valid or the gallery was removed.")
     owner = g.get("owner_id", "")
+    studio = _studio_public(owner, request, for_visitors=True)
     return {"success": True, "gallery": {"id": gid, "client": g.get("client", ""), "title": g.get("title", ""),
-                                         "isLocked": bool(g.get("is_locked")), "ownerId": owner, **_expiry_info(g)},
-            "studio": _studio_public(owner, request), "reviews": _approved_reviews(owner)}
+                                         "isLocked": bool(g.get("is_locked")), "ownerId": owner,
+                                         "coverUrl": _cover_thumb_url(g, request), **_expiry_info(g)},
+            "studio": studio, "reviews": _approved_reviews(owner) if studio["published"] else []}
 
 
 @router.post("/public/gallery/{gid}/unlock")
@@ -1006,6 +1057,8 @@ async def public_studio(owner_id: str, request: Request):
     portfolio = next((g for g in galleries if g.get("is_portfolio")), None)
     if not galleries and not _get(STUDIOS, owner_id):
         raise HTTPException(status_code=404, detail="Studio not found.")
+    if not _studio_is_published(owner_id):
+        raise HTTPException(status_code=402, detail=STUDIO_NOT_PUBLISHED)
     return {"success": True, "studio": _studio_public(owner_id, request),
             "portfolio": [_photo_out(p, request) for p in (portfolio or {}).get("photos", [])],
             "reviews": _approved_reviews(owner_id)}
@@ -1018,6 +1071,8 @@ _review_hits: Dict[str, List[float]] = {}
 async def public_submit_review(owner_id: str, request: Request, payload: Dict[str, Any] = Body(...)):
     if not _by_owner(GALLERIES, owner_id):
         raise HTTPException(status_code=404, detail="Studio not found.")
+    if not _studio_is_published(owner_id):
+        raise HTTPException(status_code=402, detail=STUDIO_NOT_PUBLISHED)
     ip = _client_ip(request)
     now = time.time()
     hits = [t for t in _review_hits.get(ip, []) if now - t < 3600]

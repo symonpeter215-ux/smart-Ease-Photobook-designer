@@ -32,6 +32,7 @@ from app_identity import (
 from security import (
     require_user, require_admin, create_session, delete_session, delete_user_sessions,
     verify_livepay_signature, livepay_create_card_checkout, livepay_transaction_status,
+    whop_configured, verify_whop_signature, whop_create_checkout, whop_get_payment, whop_find_payment,
 )
 from devices import (
     check_device, require_device, tag_session, release_session_device, list_devices, remove_device,
@@ -60,6 +61,39 @@ PLAN_SORT_ORDER = {"pkg_all_in_one": 0, "pkg_photobook": 1, "pkg_ease_select": 2
 PASS_DURATION_DAYS = {"pkg_pass_24h": 1}
 DAYS_PER_MONTH = 30
 CARD_MIN_USD = float(os.environ.get("LIVEPAY_CARD_MIN_USD") or 1)
+
+
+def _load_whop_plan_map() -> Dict[str, Dict[int, str]]:
+    """WHOP_PLAN_MAP env var (JSON): which Whop plan sells each package + month choice, e.g.
+    {"pkg_ease_select": {"1": "plan_AAA", "12": "plan_BBB"}, "pkg_all_in_one": {"1": "plan_CCC"}}.
+    Each Whop plan's price must be at least the matching PLAN_OPTIONS price."""
+    raw = os.environ.get("WHOP_PLAN_MAP") or ""
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return {pkg: {int(m): str(pid).strip() for m, pid in (months or {}).items() if str(pid).strip()}
+                for pkg, months in parsed.items()}
+    except Exception as e:
+        print(f"[Whop] WHOP_PLAN_MAP is not valid JSON, Whop checkout disabled: {e}")
+        return {}
+
+
+WHOP_PLAN_MAP = _load_whop_plan_map()
+
+
+def whop_months_for(package_id: str) -> List[int]:
+    offered = {m for m, _ in PLAN_OPTIONS.get(package_id, [])}
+    return sorted(m for m in WHOP_PLAN_MAP.get(package_id, {}) if m in offered)
+
+
+def whop_plan_lookup(plan_id: Optional[str]):
+    """Whop plan id -> (package_id, months), or (None, None) if the plan isn't one of ours."""
+    for pkg_id, months in WHOP_PLAN_MAP.items():
+        for m, pid in months.items():
+            if pid == plan_id:
+                return pkg_id, m
+    return None, None
 
 # Ease Creative Suite apps and which package access values unlock them. Ease School Sync is sold on its own:
 # the All-in-One package ('all') covers the Creative Suite only.
@@ -851,6 +885,8 @@ async def get_packages(authorization: Optional[str] = Header(default=None)):
         pkg_id = pkg["id"]
         pkg["options"] = plan_options(pkg)
         pkg["for_sale"] = bool(pkg["options"]) and bool(pkg.get("is_active", 1))
+        # Month choices that can also be paid through Whop (empty until WHOP_PLAN_MAP has them).
+        pkg["whop_months"] = whop_months_for(pkg_id) if whop_configured() else []
         pkg["sort_order"] = PLAN_SORT_ORDER.get(pkg_id, 99)
         if not is_admin:
             continue
@@ -1566,35 +1602,37 @@ def grant_subscription(conn, user_id: str, pkg: Dict[str, Any], days: Optional[i
     return sub_id
 
 
-def activate_paid_license(conn, tx_ref: str, paid_amount: Optional[float], paid_currency: Optional[str], source: str) -> bool:
-    """Marks a pending LivePay transaction verified and grants its package. Safe to call twice."""
+def activate_paid_license(conn, tx_ref: str, paid_amount: Optional[float], paid_currency: Optional[str], source: str,
+                          provider: str = "LivePay Card", note: Optional[str] = None) -> bool:
+    """Marks a pending LivePay/Whop transaction verified and grants its package. Safe to call twice."""
+    label = provider.split()[0]
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM transactions WHERE transaction_reference = ?", (tx_ref,))
     txn = cursor.fetchone()
     if not txn:
-        print(f"[LivePay] {source}: unknown reference {tx_ref}")
+        print(f"[{label}] {source}: unknown reference {tx_ref}")
         return False
     if txn["is_verified"]:
         return True  # already processed
     if paid_amount is not None and float(paid_amount) + 0.001 < float(txn["amount"]):
-        print(f"[LivePay] {source}: amount mismatch for {tx_ref} (paid {paid_amount}, expected {txn['amount']})")
+        print(f"[{label}] {source}: amount mismatch for {tx_ref} (paid {paid_amount}, expected {txn['amount']})")
         return False
     if paid_currency and paid_currency.upper() != (txn["currency"] or "USD").upper():
-        print(f"[LivePay] {source}: currency mismatch for {tx_ref}")
+        print(f"[{label}] {source}: currency mismatch for {tx_ref}")
         return False
 
     cursor.execute("SELECT * FROM packages WHERE id = ?", (txn["package_id"],))
     pkg_row = cursor.fetchone()
     if not pkg_row:
-        print(f"[LivePay] {source}: package {txn['package_id']} missing for {tx_ref}")
+        print(f"[{label}] {source}: package {txn['package_id']} missing for {tx_ref}")
         return False
     with conn:
         conn.execute("""
             UPDATE transactions SET payment_status = 'Verified', is_verified = 1, notes = ?
             WHERE transaction_reference = ? AND is_verified = 0
-        """, (f"Verified by LivePay ({source})", tx_ref))
+        """, (note or f"Verified by {label} ({source})", tx_ref))
     paid_days = txn["access_days"] if "access_days" in txn.keys() else None
-    grant_subscription(conn, txn["user_id"], dict(pkg_row), paid_days, tx_ref, float(txn["amount"]), "LivePay Card", source)
+    grant_subscription(conn, txn["user_id"], dict(pkg_row), paid_days, tx_ref, float(txn["amount"]), provider, source)
     recalculate_all_subscription_statuses(conn)  # also syncs to MongoDB
     return True
 
@@ -1717,7 +1755,11 @@ async def livepay_check_status(reference: str, user: Dict[str, Any] = Depends(re
         if not txn or txn["user_id"] != user["id"]:
             raise HTTPException(status_code=404, detail="Transaction reference not found")
 
-        if not txn["is_verified"] and txn["payment_status"] == "Pending":
+        if not txn["is_verified"] and txn["payment_status"] == "Pending" and txn["payment_provider"] == WHOP_PROVIDER:
+            await _whop_poll_pending(conn, txn)
+            cursor.execute("SELECT * FROM transactions WHERE transaction_reference = ?", (reference,))
+            txn = cursor.fetchone()
+        elif not txn["is_verified"] and txn["payment_status"] == "Pending":
             lp = await livepay_transaction_status(reference, txn["currency"] or "USD")
             lp_status = ((lp or {}).get("status") or "").lower()
             if lp_status in LIVEPAY_SUCCESS_STATUSES:
@@ -1739,6 +1781,300 @@ async def livepay_check_status(reference: str, user: Dict[str, Any] = Depends(re
         }
     finally:
         conn.close()
+
+
+# ---------- Whop ----------
+# Whop is a second way to pay. It feeds the same grant_subscription() path as LivePay, so licenses,
+# MongoDB sync and the apps' verify-license check are unchanged.
+#   checkout:  website -> /payments/whop/checkout -> Whop purchase_url (metadata carries our reference)
+#   first pay: Whop webhook payment.succeeded (or the website's status poll) -> activate_paid_license()
+#   renewals / Whop-store purchases: payment.succeeded with a new pay_... id -> new verified transaction
+#   refunds:   refund.created / refund.updated (succeeded) -> transaction + subscription marked Refunded
+
+WHOP_PROVIDER = "Whop"
+WHOP_RETURN_URL = os.environ.get("WHOP_RETURN_URL", "") or PAYMENT_RETURN_URL
+_whop_last_poll: Dict[str, float] = {}
+
+
+def _whop_money(obj: Dict[str, Any], *fields: str):
+    """Whop money fields are {"amount": "29.99", "currency": "usd"} in major units. Returns (amount, CURRENCY)."""
+    for f in fields:
+        v = obj.get(f)
+        if isinstance(v, dict) and v.get("amount") not in (None, ""):
+            try:
+                return float(v["amount"]), (v.get("currency") or obj.get("currency") or "usd").upper()
+            except (TypeError, ValueError):
+                continue
+        if isinstance(v, (int, float, str)) and v not in ("",):
+            try:
+                return float(v), (obj.get("currency") or "usd").upper()
+            except (TypeError, ValueError):
+                continue
+    return None, (obj.get("currency") or "usd").upper()
+
+
+def _whop_payment_plan_id(payment: Dict[str, Any]) -> Optional[str]:
+    for item in payment.get("line_items") or []:
+        if item.get("variant_id"):
+            return item["variant_id"]
+    plan = payment.get("variant") or payment.get("plan")
+    if isinstance(plan, dict) and plan.get("id"):
+        return plan["id"]
+    return payment.get("variant_id") or payment.get("plan_id")
+
+
+def _whop_payment_is_paid(payment: Dict[str, Any]) -> bool:
+    return (payment.get("status") or "").lower() == "paid" or (payment.get("substatus") or "").lower() == "succeeded"
+
+
+def _whop_payment_failed(payment: Dict[str, Any]) -> bool:
+    return (payment.get("substatus") or "").lower() in ("failed", "blocked", "canceled", "uncollectible") or \
+        (payment.get("status") or "").lower() in ("void", "uncollectible")
+
+
+def _find_whop_txn(cursor, pay_id: str):
+    cursor.execute("""
+        SELECT * FROM transactions
+        WHERE payment_provider = ? AND (transaction_reference = ? OR notes LIKE ?)
+    """, (WHOP_PROVIDER, pay_id, f"%whop_payment={pay_id}%"))
+    return cursor.fetchone()
+
+
+def handle_whop_payment(conn, payment: Dict[str, Any], source: str) -> bool:
+    """Grants access for a paid Whop payment. Idempotent on the Whop payment id."""
+    pay_id = payment.get("id") or ""
+    if not pay_id or not _whop_payment_is_paid(payment):
+        return False
+    cursor = conn.cursor()
+    if _find_whop_txn(cursor, pay_id):
+        return True  # already processed
+
+    meta = payment.get("metadata") or {}
+    amount, currency = _whop_money(payment, "usd_total", "total", "amount_charged", "subtotal")
+    note = f"Verified by Whop ({source}) whop_payment={pay_id}"
+
+    # 1) First payment of a checkout we started: our pending transaction carries the reference.
+    ref = meta.get("reference")
+    if ref:
+        cursor.execute("SELECT * FROM transactions WHERE transaction_reference = ? AND payment_provider = ?",
+                       (ref, WHOP_PROVIDER))
+        txn = cursor.fetchone()
+        if txn and not txn["is_verified"]:
+            if amount is not None and currency == "USD":
+                ok = activate_paid_license(conn, ref, amount, currency, source, WHOP_PROVIDER, note)
+            else:
+                # Paid in another currency: Whop prices the plan, we only check that it was our plan.
+                plan_pkg, plan_months = whop_plan_lookup(_whop_payment_plan_id(payment))
+                expected_days = txn["access_days"] or 0
+                if plan_pkg != txn["package_id"] or (plan_months or 0) * DAYS_PER_MONTH < expected_days:
+                    print(f"[Whop] {source}: plan mismatch for {ref} ({_whop_payment_plan_id(payment)})")
+                    return False
+                ok = activate_paid_license(conn, ref, None, None, source, WHOP_PROVIDER, note)
+            if not ok:
+                print(f"[Whop] {source}: could not verify {ref} from {pay_id} (amount {amount} {currency})")
+            return ok
+
+    # 2) Renewal of a Whop membership, or a purchase made straight on the Whop store.
+    pkg_id, months = whop_plan_lookup(_whop_payment_plan_id(payment))
+    if not pkg_id:
+        pkg_id = meta.get("package_id")
+        try:
+            months = int(meta.get("months") or 0)
+        except (TypeError, ValueError):
+            months = 0
+    cursor.execute("SELECT * FROM packages WHERE id = ?", (pkg_id or "",))
+    pkg_row = cursor.fetchone()
+    if not pkg_row or not months:
+        print(f"[Whop] {source}: {pay_id} is for a plan not in WHOP_PLAN_MAP ({_whop_payment_plan_id(payment)})")
+        return False
+
+    user_row = None
+    if meta.get("user_id"):
+        cursor.execute("SELECT id, email FROM users WHERE id = ?", (meta["user_id"],))
+        user_row = cursor.fetchone()
+    email = (payment.get("customer_email") or (payment.get("user") or {}).get("email") or "").strip().lower()
+    if not user_row and email:
+        cursor.execute("SELECT id, email FROM users WHERE LOWER(email) = ?", (email,))
+        user_row = cursor.fetchone()
+    if not user_row:
+        print(f"[Whop] {source}: no Smart Ease account for {pay_id} (email {email or 'unknown'}); grant it from the admin console")
+        return False
+
+    days = PASS_DURATION_DAYS.get(pkg_row["id"]) or months * DAYS_PER_MONTH
+    now_iso = datetime.now(timezone.utc).isoformat()
+    usd_amount = amount if (amount is not None and currency == "USD") else 0.0
+    with conn:
+        conn.execute("""
+            INSERT INTO transactions (
+                id, transaction_date, user_id, package_id, product_or_package,
+                amount, refund_amount, fee_amount, net_amount, currency,
+                payment_status, payment_provider, transaction_reference, is_verified, notes, created_at,
+                access_days
+            ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, 'USD', 'Verified', ?, ?, 1, ?, ?, ?)
+        """, (
+            f"TXN-{uuid.uuid4().hex[:8].upper()}", now_iso, user_row["id"], pkg_row["id"], pkg_row["name"],
+            usd_amount, usd_amount, WHOP_PROVIDER, pay_id,
+            f"{note} ({'renewal' if payment.get('membership_id') else 'whop store'}"
+            f"{'' if currency == 'USD' else f', paid {amount} {currency}'})",
+            now_iso, days,
+        ))
+    grant_subscription(conn, user_row["id"], dict(pkg_row), days, pay_id, usd_amount, WHOP_PROVIDER, source)
+    recalculate_all_subscription_statuses(conn)  # also syncs to MongoDB
+    return True
+
+
+def handle_whop_refund(conn, refund: Dict[str, Any], source: str) -> bool:
+    if (refund.get("status") or "").lower() != "succeeded":
+        return False
+    pay_id = refund.get("payment_id") or (refund.get("payment") or {}).get("id") or ""
+    cursor = conn.cursor()
+    txn = _find_whop_txn(cursor, pay_id) if pay_id else None
+    if not txn:
+        print(f"[Whop] {source}: refund {refund.get('id')} for unknown payment {pay_id}")
+        return False
+    refunded, _ = _whop_money(refund, "amount")
+    refunded = float(txn["amount"]) if refunded is None else refunded
+    full = refunded + 0.01 >= float(txn["amount"])
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with conn:
+        conn.execute("""
+            UPDATE transactions SET refund_amount = ?, net_amount = amount - ?,
+                payment_status = CASE WHEN ? THEN 'Refunded' ELSE payment_status END,
+                notes = COALESCE(notes, '') || ?
+            WHERE id = ?
+        """, (refunded, refunded, 1 if full else 0, f" | refunded {refunded:.2f} by Whop ({refund.get('id')})", txn["id"]))
+        if full:
+            conn.execute("""
+                UPDATE subscriptions SET payment_status = 'Refunded', cancellation_date = ?, updated_at = ?
+                WHERE id = ? OR payment_transaction_ref = ?
+            """, (now_str, now_str, txn["subscription_id"] or "", txn["transaction_reference"]))
+    recalculate_all_subscription_statuses(conn)
+    print(f"[Whop] {source}: refund {refunded:.2f} on {pay_id} ({'access removed' if full else 'partial, access kept'})")
+    return True
+
+
+async def _whop_poll_pending(conn, txn) -> None:
+    """Asks Whop whether the buyer has paid yet (throttled to one Whop call per reference per 10 s)."""
+    import time
+    ref = txn["transaction_reference"]
+    now = time.monotonic()
+    if now - _whop_last_poll.get(ref, 0) < 10:
+        return
+    _whop_last_poll[ref] = now
+    notes = txn["notes"] or ""
+    checkout_id = notes.split("whop_checkout=", 1)[1].split()[0] if "whop_checkout=" in notes else None
+    payment = await whop_find_payment(ref, checkout_id)
+    if not payment:
+        return
+    if _whop_payment_is_paid(payment):
+        full = await whop_get_payment(payment["id"]) or payment
+        handle_whop_payment(conn, full, "status-check")
+    elif _whop_payment_failed(payment):
+        _mark_failed(conn, ref, f"Whop reported: {payment.get('failure_message') or payment.get('substatus') or 'failed'}")
+
+
+@router.post("/payments/whop/checkout")
+async def whop_checkout(payload: Dict[str, Any] = Body(...), user: Dict[str, Any] = Depends(require_user)):
+    """Starts a Whop checkout for the signed-in customer. Same request/response shape as /payments/card/checkout."""
+    if not whop_configured():
+        raise HTTPException(status_code=503, detail="Whop payments are not available right now. Please pay by card.")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        pkg = _get_active_package(cursor, payload.get("package_id") or payload.get("packageId") or "")
+        try:
+            months = int(payload.get("months") or 0)
+        except (TypeError, ValueError):
+            months = 0
+        option = next((o for o in plan_options(pkg) if o["months"] == months), None)
+        plan_id = WHOP_PLAN_MAP.get(pkg["id"], {}).get(months)
+        if not option or not plan_id:
+            choices = ", ".join(str(m) for m in whop_months_for(pkg["id"])) or "none"
+            raise HTTPException(status_code=400, detail=f"This plan can't be paid with Whop for {months} month(s). Whop options: {choices}.")
+        email = user.get("email") or ""
+        if not email:
+            raise HTTPException(status_code=400, detail="Your account needs an email address before paying.")
+        if email_verification_required() and not _is_email_verified(conn, user["id"]):
+            raise HTTPException(status_code=403, detail="Please confirm your email address before paying.")
+
+        amount = fmt_money(option["price"])
+        access_days = option.get("days") or (option["months"] * DAYS_PER_MONTH)
+        tx_ref = f"WH{uuid.uuid4().hex[:16].upper()}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.execute("""
+                INSERT INTO transactions (
+                    id, transaction_date, user_id, package_id, product_or_package,
+                    amount, refund_amount, fee_amount, net_amount, currency,
+                    payment_status, payment_provider, transaction_reference, is_verified, notes, created_at,
+                    access_days
+                ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, 'USD', 'Pending', ?, ?, 0, ?, ?, ?)
+            """, (
+                f"TXN-{uuid.uuid4().hex[:8].upper()}", now_iso, user["id"], pkg["id"], pkg["name"],
+                amount, amount, WHOP_PROVIDER, tx_ref, f"Whop checkout started ({option['label']})", now_iso, access_days,
+            ))
+
+        try:
+            checkout = await whop_create_checkout(
+                plan_id,
+                metadata={"reference": tx_ref, "user_id": user["id"], "package_id": pkg["id"], "months": str(months)},
+                redirect_url=WHOP_RETURN_URL or None,
+                idempotency_key=tx_ref,
+            )
+        except HTTPException as e:
+            _mark_failed(conn, tx_ref, f"Whop checkout could not be created: {e.detail}")
+            raise
+        with conn:
+            conn.execute("UPDATE transactions SET notes = ? WHERE transaction_reference = ?",
+                         (f"Whop checkout started ({option['label']}) whop_checkout={checkout.get('id')}", tx_ref))
+        sync_sqlite_to_mongo(conn)
+
+        return {
+            "success": True,
+            "provider": "whop",
+            "reference": tx_ref,
+            "checkout_url": checkout["purchase_url"],
+            "packageId": pkg["id"],
+            "packageName": pkg["name"],
+            "months": months,
+            "amount": amount,
+            "currency": "USD",
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/payments/whop/webhook")
+async def whop_webhook(request: Request):
+    """Whop calls this for payment and refund events. Only signature-verified calls are trusted."""
+    raw = await request.body()
+    if not verify_whop_signature(dict(request.headers), raw):
+        print(f"[Whop] Rejected webhook {request.headers.get('webhook-id')} with missing/invalid signature")
+        raise HTTPException(status_code=401, detail="Invalid signature")
+    try:
+        event = json.loads(raw)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+
+    etype = (event.get("type") or event.get("action") or "").lower()
+    data = event.get("data") or {}
+    conn = get_db_connection()
+    try:
+        if etype == "payment.succeeded":
+            handle_whop_payment(conn, data, "webhook")
+        elif etype == "payment.failed":
+            ref = (data.get("metadata") or {}).get("reference")
+            if ref:
+                _mark_failed(conn, ref, f"Whop reported: {data.get('failure_message') or 'payment failed'}")
+        elif etype in ("refund.created", "refund.updated"):
+            handle_whop_refund(conn, data, "webhook")
+        else:
+            # Membership events need no action: access runs to the paid expiry date and each renewal
+            # arrives as its own payment.succeeded.
+            print(f"[Whop] webhook {etype} ignored")
+    finally:
+        conn.close()
+    return {"status": "ok"}
 
 
 @router.post("/payments/card/process")
