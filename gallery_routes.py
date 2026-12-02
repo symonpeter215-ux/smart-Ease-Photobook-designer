@@ -240,17 +240,27 @@ def _require_file_storage():
         raise HTTPException(status_code=503, detail="Ease Gallery cloud storage is not switched on yet. Please try again later or contact Smart Ease support.")
 
 
-# At most 2 photos stream through this server at the same time. Each upload only ever holds one small
-# chunk in memory, so memory stays flat however large the photos are (the server once ran out of memory
-# when whole photos were read into memory, three at a time).
-_UPLOAD_SLOTS = asyncio.Semaphore(2)
+# Each upload only ever holds one small chunk in memory (it streams straight on to Bunny), so memory stays
+# flat however large the photos are (the server once ran out of memory when whole photos were read into
+# memory). The limit only guards against floods: with 2 slots, slow phone connections held them for minutes
+# and every other photo and small copy waited in line. Small copies (grid / viewer, under 3 MB) skip the line.
+_UPLOAD_SLOTS = asyncio.Semaphore(12)
 
 
 class _TooLarge(Exception):
     pass
 
 
-async def _stream_to_storage(path: str, request: Request, content_type: str, max_bytes: int) -> int:
+class _NoLimit:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+async def _stream_to_storage(path: str, request: Request, content_type: str, max_bytes: int,
+                             limited: bool = True) -> int:
     """Passes the request body straight to Bunny (or a local file when testing). Returns the size."""
     _require_file_storage()
     declared = int(request.headers.get("content-length") or 0)
@@ -260,7 +270,7 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
         raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
     size = 0
     key = _bunny_password()
-    async with _UPLOAD_SLOTS:
+    async with (_UPLOAD_SLOTS if limited else _NoLimit()):
         if key:
             async def chunks():
                 nonlocal size
@@ -798,7 +808,7 @@ async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: 
     if content_type not in ("image/jpeg", "image/webp"):
         raise HTTPException(status_code=415, detail="Small copies must be JPEG or WebP.")
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}-{kind}{ALLOWED_TYPES[content_type]}"
-    size = await _stream_to_storage(path, request, content_type, MAX_VARIANT_BYTES)
+    size = await _stream_to_storage(path, request, content_type, MAX_VARIANT_BYTES, limited=False)
 
     # Re-read: other uploads may have changed the gallery meanwhile.
     g = _owned_gallery(gid, user)
