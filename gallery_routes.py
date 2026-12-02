@@ -14,7 +14,8 @@ Environment:
   BUNNY_STORAGE_PASSWORD        storage zone password (same one publish_to_bunny.py uses). Without it,
                                 files are kept on the server's disk (local testing only).
   GALLERY_FILES_BASE_URL        public address of the zone (default https://easecreativesuite.com)
-  GALLERY_MAX_BYTES_PER_ACCOUNT storage allowance per photographer (default 5 GB)
+
+Storage allowances come from the photographer's plan (GALLERY_PLANS below).
 """
 
 import asyncio
@@ -42,7 +43,7 @@ BUNNY_STORAGE_URL = f"https://storage.bunnycdn.com/{STORAGE_ZONE}"
 FILES_PREFIX = "ease-gallery"
 LOCAL_FILES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "gallery_files")
 
-MAX_PHOTOS_PER_GALLERY = 300
+MAX_PHOTOS_PER_GALLERY = 1500          # hard ceiling; the photographer's plan may allow fewer
 MAX_PHOTO_BYTES = 40 * 1024 * 1024
 MAX_GALLERIES_PER_ACCOUNT = 200
 ALLOWED_TYPES = {
@@ -53,6 +54,72 @@ ALLOWED_TYPES = {
 GALLERIES = "ease_galleries"
 STUDIOS = "ease_gallery_studios"
 REVIEWS = "ease_gallery_reviews"
+EVENTS = "ease_gallery_events"         # notifications for the photographer (opened / selected / downloaded)
+
+# ---------------------------------------------------------------------------
+# Plans. Everyone starts on the free trial; Basic and Pro are monthly packages sold through the
+# normal Smart Ease checkout (packages pkg_gallery_basic / pkg_gallery_pro in database.py).
+# Limits only stop NEW galleries and uploads; nothing already uploaded is ever removed.
+# ---------------------------------------------------------------------------
+GB = 1024 ** 3
+GALLERY_PLANS = {
+    "free": {"name": "Free Trial", "price": 0, "maxBytes": 2 * GB, "maxClientGalleries": 1, "maxPhotos": 50,
+             "packageId": ""},
+    "basic": {"name": "Basic", "price": 6, "maxBytes": 10 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
+              "maxPhotos": MAX_PHOTOS_PER_GALLERY, "packageId": "pkg_gallery_basic"},
+    "pro": {"name": "Pro", "price": 12, "maxBytes": 30 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
+            "maxPhotos": MAX_PHOTOS_PER_GALLERY, "packageId": "pkg_gallery_pro"},
+}
+PLAN_BY_PACKAGE = {v["packageId"]: k for k, v in GALLERY_PLANS.items() if v["packageId"]}
+
+
+def _register_plan_prices():
+    """Lets the shared card checkout (/payments/card/checkout) sell the Ease Gallery plans: monthly only."""
+    try:
+        import api_routes
+        for plan in GALLERY_PLANS.values():
+            if plan["packageId"]:
+                api_routes.PLAN_OPTIONS.setdefault(plan["packageId"], [(1, float(plan["price"]))])
+                api_routes.PLAN_SORT_ORDER.setdefault(plan["packageId"], 20 + plan["price"])
+    except Exception as e:  # the gallery still works; only paying for a plan would be unavailable
+        print(f"[EaseGallery] Could not register plan prices: {e}")
+
+
+_register_plan_prices()
+
+
+def _user_plan(user: Dict[str, Any]) -> Dict[str, Any]:
+    """The photographer's current Ease Gallery plan (the best active one), or the free trial."""
+    best, expiry = "free", None
+    try:
+        conn = get_db_connection()
+        rows = conn.execute(
+            f"""SELECT package_id, status, expiry_date FROM subscriptions
+                WHERE user_id = ? AND payment_status = 'Verified'
+                  AND package_id IN ({','.join('?' * len(PLAN_BY_PACKAGE))})""",
+            (user["id"], *PLAN_BY_PACKAGE.keys())).fetchall()
+        conn.close()
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        for r in rows:
+            if r["status"] not in ("Active", "Expiring Soon", "Lifetime"):
+                continue
+            if r["expiry_date"] and str(r["expiry_date"]).replace("T", " ")[:19] < now:
+                continue
+            plan = PLAN_BY_PACKAGE[r["package_id"]]
+            if GALLERY_PLANS[plan]["price"] > GALLERY_PLANS[best]["price"]:
+                best, expiry = plan, r["expiry_date"]
+    except Exception as e:
+        print(f"[EaseGallery] Plan lookup failed for {user.get('id')}: {e}")
+    return {"id": best, "expiryDate": expiry, **GALLERY_PLANS[best]}
+
+
+def _plans_for_sale() -> List[Dict[str, Any]]:
+    return [{"id": k, "name": v["name"], "price": v["price"], "gb": v["maxBytes"] // GB, "packageId": v["packageId"]}
+            for k, v in GALLERY_PLANS.items() if v["packageId"]]
+
+
+def _upgrade_hint() -> str:
+    return " Upgrade to Basic ($6/month, 10 GB) or Pro ($12/month, 30 GB) for more."
 
 
 def _bunny_password() -> str:
@@ -61,13 +128,6 @@ def _bunny_password() -> str:
 
 def _files_base_url() -> str:
     return (os.environ.get("GALLERY_FILES_BASE_URL") or "https://easecreativesuite.com").rstrip("/")
-
-
-def _max_bytes_per_account() -> int:
-    try:
-        return int(os.environ.get("GALLERY_MAX_BYTES_PER_ACCOUNT") or 5 * 1024 ** 3)
-    except ValueError:
-        return 5 * 1024 ** 3
 
 
 def _now() -> str:
@@ -308,19 +368,71 @@ def _refuse_if_expired(g: Dict[str, Any]):
         raise HTTPException(status_code=410, detail=f"This gallery expired on {info['expiresOn']}. Please contact the studio if you still need your photos.")
 
 
-def _photo_out(p: Dict[str, Any], request: Request) -> Dict[str, Any]:
-    """url = the original (downloads); thumbUrl = small copy for the grid; previewUrl = screen-size copy
-    for the full-screen viewer. Photos without copies yet fall back to the original."""
-    return {"id": p["id"], "url": _file_url(p["path"], request), "name": p.get("name", ""),
-            "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
-            "thumbUrl": _file_url(p["thumb_path"], request) if p.get("thumb_path") else "",
-            "previewUrl": _file_url(p["preview_path"], request) if p.get("preview_path") else "",
-            "w": p.get("w", 0), "h": p.get("h", 0)}
+# ---------------------------------------------------------------------------
+# Download control, chosen by the photographer for each gallery:
+#   all            client downloads every photo
+#   favorites      client downloads only the photos they hearted
+#   view           no downloads (no watermark)
+#   proofing       no downloads; client sees watermarked copies (for choosing photos)
+#   after_payment  watermarked + no downloads until the photographer taps "Mark as paid"
+# While watermarked, the client is never given an address of a clean copy: the grid and viewer use the
+# watermarked copies the photographer's app made (wmthumb / wmpreview), and originals only come from
+# /download after the rules above allow it.
+# ---------------------------------------------------------------------------
+DOWNLOAD_MODES = ("all", "favorites", "view", "proofing", "after_payment")
+THEMES = ("classic", "ivory", "noir", "emerald")
+MAX_FOLDERS = 20
+
+
+def _download_mode(g: Dict[str, Any]) -> str:
+    mode = g.get("download_mode") or "all"
+    return mode if mode in DOWNLOAD_MODES else "all"
+
+
+def _is_watermarked(g: Dict[str, Any]) -> bool:
+    mode = _download_mode(g)
+    return mode == "proofing" or (mode == "after_payment" and not g.get("is_paid"))
+
+
+def _can_download(g: Dict[str, Any], photo_id: str) -> bool:
+    mode = _download_mode(g)
+    if mode == "all":
+        return True
+    if mode == "favorites":
+        return photo_id in set(g.get("favorites", []))
+    if mode == "after_payment":
+        return bool(g.get("is_paid"))
+    return False
+
+
+def _photo_out(p: Dict[str, Any], request: Request, g: Optional[Dict[str, Any]] = None,
+               owner_view: bool = True) -> Dict[str, Any]:
+    """Photographer: url = the original; thumbUrl / previewUrl = small copies for the grid and viewer;
+    wmThumbUrl / wmPreviewUrl = watermarked copies. Client: never the original (downloads go through
+    /download); clean or watermarked copies depending on the gallery's download setting."""
+    f = lambda key: _file_url(p[key], request) if p.get(key) else ""
+    out = {"id": p["id"], "name": p.get("name", ""), "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
+           "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", "")}
+    if owner_view or g is None:
+        out.update({"url": f("path"), "thumbUrl": f("thumb_path"), "previewUrl": f("preview_path"),
+                    "wmThumbUrl": f("wmthumb_path"), "wmPreviewUrl": f("wmpreview_path")})
+        return out
+    if _is_watermarked(g):
+        # No watermarked copy yet: nothing is shown until the photographer's app makes one.
+        out.update({"url": "", "thumbUrl": f("wmthumb_path") or f("wmpreview_path"),
+                    "previewUrl": f("wmpreview_path") or f("wmthumb_path"), "watermarked": True})
+    else:
+        original = f("path")
+        out.update({"url": "", "thumbUrl": f("thumb_path") or f("preview_path") or original,
+                    "previewUrl": f("preview_path") or original, "watermarked": False})
+    out["canDownload"] = _can_download(g, p["id"])
+    return out
 
 
 def _photo_paths(p: Dict[str, Any]) -> List[str]:
-    """Every stored file of a photo: the original and its small copies."""
-    return [x for x in (p.get("path"), p.get("thumb_path"), p.get("preview_path")) if x]
+    """Every stored file of a photo: the original and its small and watermarked copies."""
+    return [x for x in (p.get("path"), p.get("thumb_path"), p.get("preview_path"),
+                        p.get("wmthumb_path"), p.get("wmpreview_path")) if x]
 
 
 def _photo_bytes(p: Dict[str, Any]) -> int:
@@ -336,16 +448,75 @@ def _gallery_out(g: Dict[str, Any], request: Request, owner_view: bool) -> Dict[
         "isLocked": bool(g.get("is_locked")),
         "isPortfolio": bool(g.get("is_portfolio")),
         "createdAt": g.get("created_at", ""),
-        "photos": [_photo_out(p, request) for p in g.get("photos", [])],
+        "photos": [_photo_out(p, request, g, owner_view) for p in g.get("photos", [])],
         "favorites": list(g.get("favorites", [])),
         "favoritesUpdatedAt": g.get("favorites_updated_at", ""),
         "ownerId": g.get("owner_id", ""),
+        "downloadMode": _download_mode(g),
+        "isPaid": bool(g.get("is_paid")),
+        "watermarked": _is_watermarked(g),
+        "folders": list(g.get("folders", [])),
+        "coverPhotoId": g.get("cover_photo_id", ""),
+        "theme": g.get("theme") if g.get("theme") in THEMES else "classic",
         **_expiry_info(g),
     }
     if owner_view:
         out["pin"] = g.get("pin", "")
         out["clientPhone"] = g.get("client_phone", "")
     return out
+
+
+def _clean_folders(value: Any) -> List[str]:
+    seen, folders = set(), []
+    for name in (value if isinstance(value, list) else [])[:MAX_FOLDERS]:
+        name = _clean_text(name, 40)
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            folders.append(name)
+    return folders
+
+
+# ---------------------------------------------------------------------------
+# Notifications for the photographer: "Sarah opened her gallery", "picked 42 favorites",
+# "downloaded everything". Repeats within a short time update the last note instead of adding more.
+# ---------------------------------------------------------------------------
+MAX_EVENTS_PER_OWNER = 200
+
+
+def _add_event(g: Dict[str, Any], kind: str, count: int = 0, all_photos: bool = False, merge_minutes: int = 30):
+    owner = g.get("owner_id", "")
+    if not owner:
+        return
+    try:
+        events = _by_owner(EVENTS, owner)
+        now = datetime.now(timezone.utc)
+        for e in events:
+            if e.get("gallery_id") == g["_id"] and e.get("kind") == kind and not e.get("read"):
+                try:
+                    age = (now - datetime.fromisoformat(e.get("updated_at") or e.get("created_at"))).total_seconds()
+                except (TypeError, ValueError):
+                    continue
+                if age < merge_minutes * 60:
+                    if kind == "opened":
+                        return  # already told
+                    e.update({"count": count if kind == "favorites" else int(e.get("count", 0)) + count,
+                              "all": bool(e.get("all")) or all_photos, "updated_at": _now()})
+                    _put(EVENTS, e)
+                    return
+        _put(EVENTS, {"_id": secrets.token_urlsafe(9), "owner_id": owner, "gallery_id": g["_id"],
+                      "client": g.get("client", ""), "kind": kind, "count": count, "all": all_photos,
+                      "read": False, "created_at": _now(), "updated_at": _now()})
+        if len(events) + 1 > MAX_EVENTS_PER_OWNER:
+            for old in sorted(events, key=lambda e: e.get("created_at", ""))[:len(events) + 1 - MAX_EVENTS_PER_OWNER]:
+                _delete(EVENTS, old["_id"])
+    except Exception as e:  # a missed note must never break the client's gallery
+        print(f"[EaseGallery] Could not record {kind} event: {e}")
+
+
+def _event_out(e: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": e["_id"], "galleryId": e.get("gallery_id", ""), "client": e.get("client", ""),
+            "kind": e.get("kind", ""), "count": int(e.get("count", 0)), "all": bool(e.get("all")),
+            "read": bool(e.get("read")), "at": e.get("updated_at") or e.get("created_at", "")}
 
 
 def _studio_public(owner_id: str, request: Request) -> Dict[str, Any]:
@@ -434,10 +605,16 @@ async def my_galleries(request: Request, user: Dict[str, Any] = Depends(require_
     galleries = sorted(_by_owner(GALLERIES, user["id"]), key=lambda g: g.get("created_at", ""), reverse=True)
     reviews = sorted(_by_owner(REVIEWS, user["id"]), key=lambda r: r.get("created_at", ""), reverse=True)
     used = sum(_photo_bytes(p) for g in galleries for p in g.get("photos", []))
+    plan = _user_plan(user)
     return {
         "success": True,
         "ownerId": user["id"],
-        "storage": {"usedBytes": used, "maxBytes": _max_bytes_per_account(), "cloud": bool(_bunny_password())},
+        "storage": {"usedBytes": used, "maxBytes": plan["maxBytes"], "cloud": bool(_bunny_password())},
+        "plan": {"id": plan["id"], "name": plan["name"], "price": plan["price"], "expiryDate": plan["expiryDate"],
+                 "maxBytes": plan["maxBytes"], "maxClientGalleries": plan["maxClientGalleries"],
+                 "maxPhotos": plan["maxPhotos"],
+                 "clientGalleries": sum(1 for g in galleries if not g.get("is_portfolio"))},
+        "plans": _plans_for_sale(),
         "galleries": [_gallery_out(g, request, owner_view=True) for g in galleries],
         "studio": _studio_public(user["id"], request),
         "reviews": [_review_out(r) for r in reviews],
@@ -455,6 +632,11 @@ async def create_gallery(request: Request, payload: Dict[str, Any] = Body(...), 
     mine = _by_owner(GALLERIES, user["id"])
     if len(mine) >= MAX_GALLERIES_PER_ACCOUNT:
         raise HTTPException(status_code=400, detail=f"You can have up to {MAX_GALLERIES_PER_ACCOUNT} galleries. Delete old ones first.")
+    plan = _user_plan(user)
+    if sum(1 for x in mine if not x.get("is_portfolio")) >= plan["maxClientGalleries"]:
+        raise HTTPException(status_code=402, detail=(
+            f"Your free trial includes {plan['maxClientGalleries']} client gallery of up to {plan['maxPhotos']} photos."
+            if plan["id"] == "free" else f"Your plan allows {plan['maxClientGalleries']} client galleries.") + _upgrade_hint())
     if any(not g.get("is_portfolio") and g.get("client", "").lower() == client.lower() for g in mine):
         raise HTTPException(status_code=409, detail=f'A gallery for "{client}" already exists.')
     g = {"_id": secrets.token_urlsafe(9), "owner_id": user["id"], "client": client,
@@ -463,7 +645,10 @@ async def create_gallery(request: Request, payload: Dict[str, Any] = Body(...), 
          "is_portfolio": False, "photos": [], "favorites": [], "created_at": _now(), "updated_at": _now(),
          "expires_on": _parse_expiry(payload.get("expiresOn")),
          "reminder_days": _parse_reminder_days(payload.get("reminderDays")),
-         "client_phone": _clean_phone(payload.get("clientPhone"))}
+         "client_phone": _clean_phone(payload.get("clientPhone")),
+         "download_mode": payload.get("downloadMode") if payload.get("downloadMode") in DOWNLOAD_MODES else "all",
+         "is_paid": False, "folders": _clean_folders(payload.get("folders")), "cover_photo_id": "",
+         "theme": payload.get("theme") if payload.get("theme") in THEMES else "classic"}
     _put(GALLERIES, g)
     return {"success": True, "gallery": _gallery_out(g, request, owner_view=True)}
 
@@ -487,6 +672,22 @@ async def update_gallery(gid: str, request: Request, payload: Dict[str, Any] = B
             g["reminder_days"] = _parse_reminder_days(payload.get("reminderDays"))
         if "clientPhone" in payload:
             g["client_phone"] = _clean_phone(payload.get("clientPhone"))
+        if "downloadMode" in payload:
+            if payload.get("downloadMode") not in DOWNLOAD_MODES:
+                raise HTTPException(status_code=400, detail="Unknown download setting.")
+            g["download_mode"] = payload["downloadMode"]
+        if "isPaid" in payload:
+            g["is_paid"] = bool(payload.get("isPaid"))
+        if "theme" in payload:
+            g["theme"] = payload.get("theme") if payload.get("theme") in THEMES else "classic"
+    if "folders" in payload:
+        g["folders"] = _clean_folders(payload.get("folders"))
+        names = {n.lower(): n for n in g["folders"]}
+        for p in g.get("photos", []):  # photos of a removed folder go back to "All photos"
+            p["folder"] = names.get((p.get("folder") or "").lower(), "")
+    if "coverPhotoId" in payload:
+        cover = str(payload.get("coverPhotoId") or "")
+        g["cover_photo_id"] = cover if any(p["id"] == cover for p in g.get("photos", [])) else ""
     if "favorites" in payload:
         ids = {p["id"] for p in g.get("photos", [])}
         g["favorites"] = [i for i in (payload.get("favorites") or []) if i in ids]
@@ -507,20 +708,26 @@ async def delete_gallery(gid: str, user: Dict[str, Any] = Depends(require_user))
 
 
 @router.post("/galleries/{gid}/photos")
-async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[str, Any] = Depends(require_user)):
-    """Body is the raw image file (Content-Type image/jpeg etc.)."""
+async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "",
+                       user: Dict[str, Any] = Depends(require_user)):
+    """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders."""
     g = _owned_gallery(gid, user)
     _require_file_storage()
     content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=415, detail="Only photos can be uploaded (JPG, PNG, WebP, HEIC).")
-    if len(g.get("photos", [])) >= MAX_PHOTOS_PER_GALLERY:
-        raise HTTPException(status_code=400, detail=f"This gallery already has {MAX_PHOTOS_PER_GALLERY} photos.")
+    plan = _user_plan(user)
+    if len(g.get("photos", [])) >= plan["maxPhotos"]:
+        raise HTTPException(status_code=402 if plan["id"] == "free" else 400, detail=(
+            f"Your free trial allows {plan['maxPhotos']} photos per gallery." + _upgrade_hint()
+            if plan["id"] == "free" else f"This gallery already has {plan['maxPhotos']} photos."))
     declared = int(request.headers.get("content-length") or 0)
     used = sum(_photo_bytes(p) for x in _by_owner(GALLERIES, user["id"]) for p in x.get("photos", []))
-    if used + declared > _max_bytes_per_account():
-        gb = _max_bytes_per_account() / 1024 ** 3
-        raise HTTPException(status_code=413, detail=f"Your Ease Gallery storage ({gb:g} GB) is full. Delete old galleries to make room.")
+    if used + declared > plan["maxBytes"]:
+        gb = plan["maxBytes"] / GB
+        raise HTTPException(status_code=402, detail=f"Your Ease Gallery storage ({gb:g} GB, {plan['name']}) is full. "
+                                                    f"Delete old galleries to make room" +
+                                                    (", or upgrade to Pro ($12/month, 30 GB)." if plan["id"] != "pro" else "."))
 
     photo_id = secrets.token_urlsafe(6)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ALLOWED_TYPES[content_type]}"
@@ -530,6 +737,8 @@ async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[st
     photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": content_type, "added_at": _now()}
     # Re-read so two uploads finishing together don't overwrite each other's entry.
     g = _owned_gallery(gid, user)
+    folder_names = {n.lower(): n for n in g.get("folders", [])}
+    photo["folder"] = folder_names.get(_clean_text(folder, 40).lower(), "")
     g.setdefault("photos", []).append(photo)
     g["updated_at"] = _now()
     _put(GALLERIES, g)
@@ -537,7 +746,8 @@ async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[st
 
 
 MAX_VARIANT_BYTES = 6 * 1024 * 1024
-VARIANT_KINDS = ("thumb", "preview")
+# thumb / preview: clean small copies; wmthumb / wmpreview: the same with the studio watermark across the middle.
+VARIANT_KINDS = ("thumb", "preview", "wmthumb", "wmpreview")
 
 
 @router.post("/galleries/{gid}/photos/{photo_id}/variant")
@@ -576,6 +786,55 @@ async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: 
     return {"success": True, "photo": _photo_out(photo, request)}
 
 
+@router.post("/galleries/{gid}/photos/folder")
+async def move_photos_to_folder(gid: str, request: Request, payload: Dict[str, Any] = Body(...),
+                                user: Dict[str, Any] = Depends(require_user)):
+    """Moves photos into one of the gallery's folders ('' = no folder)."""
+    g = _owned_gallery(gid, user)
+    names = {n.lower(): n for n in g.get("folders", [])}
+    target = _clean_text(payload.get("folder"), 40)
+    if target and target.lower() not in names:
+        raise HTTPException(status_code=400, detail="That folder does not exist in this gallery.")
+    ids = set(payload.get("photoIds") or [])
+    moved = 0
+    for p in g.get("photos", []):
+        if p["id"] in ids:
+            p["folder"] = names.get(target.lower(), "") if target else ""
+            moved += 1
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    return {"success": True, "moved": moved, "gallery": _gallery_out(g, request, owner_view=True)}
+
+
+@router.get("/galleries/{gid}/selection")
+async def gallery_selection(gid: str, request: Request, user: Dict[str, Any] = Depends(require_user)):
+    """The client's hearted photos with their originals, for editing (Ease Retouch Beta can use this)."""
+    g = _owned_gallery(gid, user)
+    favs = set(g.get("favorites", []))
+    picked = [p for p in g.get("photos", []) if p["id"] in favs]
+    return {"success": True, "galleryId": gid, "client": g.get("client", ""), "title": g.get("title", ""),
+            "updatedAt": g.get("favorites_updated_at", ""),
+            "photos": [{"id": p["id"], "name": p.get("name", ""), "url": _file_url(p["path"], request),
+                        "size": p.get("size", 0), "folder": p.get("folder", "")} for p in picked]}
+
+
+@router.get("/notifications")
+async def my_notifications(user: Dict[str, Any] = Depends(require_user)):
+    events = sorted(_by_owner(EVENTS, user["id"]), key=lambda e: e.get("updated_at") or e.get("created_at", ""),
+                    reverse=True)
+    return {"success": True, "unread": sum(1 for e in events if not e.get("read")),
+            "notifications": [_event_out(e) for e in events[:50]]}
+
+
+@router.post("/notifications/read")
+async def mark_notifications_read(user: Dict[str, Any] = Depends(require_user)):
+    for e in _by_owner(EVENTS, user["id"]):
+        if not e.get("read"):
+            e["read"] = True
+            _put(EVENTS, e)
+    return {"success": True}
+
+
 @router.delete("/galleries/{gid}/photos/{photo_id}")
 async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(require_user)):
     g = _owned_gallery(gid, user)
@@ -587,6 +846,8 @@ async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(r
     await _remove_files([path for p in gone for path in _photo_paths(p)])
     g["photos"] = keep
     g["favorites"] = [i for i in g.get("favorites", []) if i != photo_id]
+    if g.get("cover_photo_id") == photo_id:
+        g["cover_photo_id"] = ""
     g["updated_at"] = _now()
     _put(GALLERIES, g)
     return {"success": True}
@@ -683,6 +944,7 @@ async def public_gallery_unlock(gid: str, request: Request, payload: Dict[str, A
         raise HTTPException(status_code=423, detail="This collection is locked by the studio. Please contact the studio.")
     _refuse_if_expired(g)
     _check_pin(g, payload.get("pin", ""), request)
+    _add_event(g, "opened", merge_minutes=60)
     return {"success": True, "gallery": _gallery_out(g, request, owner_view=False)}
 
 
@@ -699,7 +961,42 @@ async def public_gallery_favorites(gid: str, request: Request, payload: Dict[str
     g["favorites"] = [i for i in (payload.get("photoIds") or []) if i in ids][:MAX_PHOTOS_PER_GALLERY]
     g["favorites_updated_at"] = _now()
     _put(GALLERIES, g)
-    return {"success": True, "favorites": g["favorites"]}
+    _add_event(g, "favorites", count=len(g["favorites"]), merge_minutes=120)
+    # In "favorites only" mode what the client may download changes with their hearts.
+    return {"success": True, "favorites": g["favorites"],
+            "canDownload": [p["id"] for p in g.get("photos", []) if _can_download(g, p["id"])]}
+
+
+MAX_LINKS_PER_REQUEST = 50
+
+
+@router.post("/public/gallery/{gid}/download")
+async def public_gallery_download(gid: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    """Addresses of the originals the client may download (the photographer's download setting decides).
+    all=true marks the start of a "Download all" so the photographer is told once."""
+    g = _get(GALLERIES, gid)
+    if not g or g.get("is_portfolio"):
+        raise HTTPException(status_code=404, detail="Gallery not found.")
+    if g.get("is_locked"):
+        raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
+    _refuse_if_expired(g)
+    _check_pin(g, payload.get("pin", ""), request)
+    wanted = [str(i) for i in (payload.get("photoIds") or [])][:MAX_LINKS_PER_REQUEST]
+    by_id = {p["id"]: p for p in g.get("photos", [])}
+    allowed = [by_id[i] for i in wanted if i in by_id and _can_download(g, i)]
+    if wanted and not allowed:
+        mode = _download_mode(g)
+        reason = {
+            "favorites": "Only the photos you hearted can be downloaded from this gallery.",
+            "after_payment": "Downloads open once the studio confirms payment. Please contact the studio.",
+        }.get(mode, "The studio has switched off downloads for this gallery.")
+        raise HTTPException(status_code=403, detail=reason)
+    if allowed:
+        total = int(payload.get("total") or len(allowed))
+        _add_event(g, "downloaded", count=len(allowed), all_photos=bool(payload.get("all")) and
+                   total >= len(g.get("photos", [])), merge_minutes=30)
+    return {"success": True, "photos": [{"id": p["id"], "name": p.get("name", ""),
+                                         "url": _file_url(p["path"], request)} for p in allowed]}
 
 
 @router.get("/public/studio/{owner_id}")

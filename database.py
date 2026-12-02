@@ -207,6 +207,11 @@ CURRENT_PACKAGES = [
      "Subscription for Ease School Sync: school records, parent portal, staff accounts and SMS."),
     ("pkg_pass_24h", "24-Hour Complete Suite Pass", 1.20, "all",
      "24-hour full commercial access across Smart Ease Photobook Studio, Ease Select and Ease Retouching Academy."),
+    # Ease Gallery storage plans (limits are applied in gallery_routes.py; prices for checkout too).
+    ("pkg_gallery_basic", "Ease Gallery Basic (10 GB)", 6.00, "ease_gallery",
+     "Ease Gallery Basic: 10 GB of client gallery storage, unlimited galleries."),
+    ("pkg_gallery_pro", "Ease Gallery Pro (30 GB)", 12.00, "ease_gallery",
+     "Ease Gallery Pro: 30 GB of client gallery storage, unlimited galleries."),
 ]
 
 
