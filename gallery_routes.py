@@ -309,8 +309,22 @@ def _refuse_if_expired(g: Dict[str, Any]):
 
 
 def _photo_out(p: Dict[str, Any], request: Request) -> Dict[str, Any]:
+    """url = the original (downloads); thumbUrl = small copy for the grid; previewUrl = screen-size copy
+    for the full-screen viewer. Photos without copies yet fall back to the original."""
     return {"id": p["id"], "url": _file_url(p["path"], request), "name": p.get("name", ""),
-            "size": p.get("size", 0), "addedAt": p.get("added_at", "")}
+            "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
+            "thumbUrl": _file_url(p["thumb_path"], request) if p.get("thumb_path") else "",
+            "previewUrl": _file_url(p["preview_path"], request) if p.get("preview_path") else "",
+            "w": p.get("w", 0), "h": p.get("h", 0)}
+
+
+def _photo_paths(p: Dict[str, Any]) -> List[str]:
+    """Every stored file of a photo: the original and its small copies."""
+    return [x for x in (p.get("path"), p.get("thumb_path"), p.get("preview_path")) if x]
+
+
+def _photo_bytes(p: Dict[str, Any]) -> int:
+    return int(p.get("size", 0)) + int(p.get("variant_bytes", 0))
 
 
 def _gallery_out(g: Dict[str, Any], request: Request, owner_view: bool) -> Dict[str, Any]:
@@ -419,7 +433,7 @@ async def my_galleries(request: Request, user: Dict[str, Any] = Depends(require_
     _ensure_portfolio(user)
     galleries = sorted(_by_owner(GALLERIES, user["id"]), key=lambda g: g.get("created_at", ""), reverse=True)
     reviews = sorted(_by_owner(REVIEWS, user["id"]), key=lambda r: r.get("created_at", ""), reverse=True)
-    used = sum(p.get("size", 0) for g in galleries for p in g.get("photos", []))
+    used = sum(_photo_bytes(p) for g in galleries for p in g.get("photos", []))
     return {
         "success": True,
         "ownerId": user["id"],
@@ -487,7 +501,7 @@ async def delete_gallery(gid: str, user: Dict[str, Any] = Depends(require_user))
     g = _owned_gallery(gid, user)
     if g.get("is_portfolio"):
         raise HTTPException(status_code=400, detail="The studio portfolio can't be deleted; remove its photos instead.")
-    await _remove_files([p["path"] for p in g.get("photos", [])])
+    await _remove_files([path for p in g.get("photos", []) for path in _photo_paths(p)])
     _delete(GALLERIES, gid)
     return {"success": True}
 
@@ -503,7 +517,7 @@ async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[st
     if len(g.get("photos", [])) >= MAX_PHOTOS_PER_GALLERY:
         raise HTTPException(status_code=400, detail=f"This gallery already has {MAX_PHOTOS_PER_GALLERY} photos.")
     declared = int(request.headers.get("content-length") or 0)
-    used = sum(p.get("size", 0) for x in _by_owner(GALLERIES, user["id"]) for p in x.get("photos", []))
+    used = sum(_photo_bytes(p) for x in _by_owner(GALLERIES, user["id"]) for p in x.get("photos", []))
     if used + declared > _max_bytes_per_account():
         gb = _max_bytes_per_account() / 1024 ** 3
         raise HTTPException(status_code=413, detail=f"Your Ease Gallery storage ({gb:g} GB) is full. Delete old galleries to make room.")
@@ -522,6 +536,46 @@ async def upload_photo(gid: str, request: Request, name: str = "", user: Dict[st
     return {"success": True, "photo": _photo_out(photo, request)}
 
 
+MAX_VARIANT_BYTES = 6 * 1024 * 1024
+VARIANT_KINDS = ("thumb", "preview")
+
+
+@router.post("/galleries/{gid}/photos/{photo_id}/variant")
+async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: str = "thumb",
+                               w: int = 0, h: int = 0, user: Dict[str, Any] = Depends(require_user)):
+    """A small copy of an uploaded photo made by the app: 'thumb' (grid) or 'preview' (full-screen viewer).
+    w/h are the original photo's pixel size, so the grid can reserve space before images load."""
+    if kind not in VARIANT_KINDS:
+        raise HTTPException(status_code=400, detail="Unknown photo size.")
+    g = _owned_gallery(gid, user)
+    if not any(p["id"] == photo_id for p in g.get("photos", [])):
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type not in ("image/jpeg", "image/webp"):
+        raise HTTPException(status_code=415, detail="Small copies must be JPEG or WebP.")
+    path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}-{kind}{ALLOWED_TYPES[content_type]}"
+    size = await _stream_to_storage(path, request, content_type, MAX_VARIANT_BYTES)
+
+    # Re-read: other uploads may have changed the gallery meanwhile.
+    g = _owned_gallery(gid, user)
+    photo = next((p for p in g.get("photos", []) if p["id"] == photo_id), None)
+    if not photo:
+        await _remove_files([path])
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    old = photo.get(f"{kind}_path")
+    old_size = int(photo.get(f"{kind}_bytes", 0))
+    photo[f"{kind}_path"] = path
+    photo[f"{kind}_bytes"] = size
+    photo["variant_bytes"] = max(0, int(photo.get("variant_bytes", 0)) - old_size + size)
+    if 0 < w <= 20000 and 0 < h <= 20000:
+        photo["w"], photo["h"] = int(w), int(h)
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    if old:
+        await _remove_files([old])
+    return {"success": True, "photo": _photo_out(photo, request)}
+
+
 @router.delete("/galleries/{gid}/photos/{photo_id}")
 async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(require_user)):
     g = _owned_gallery(gid, user)
@@ -530,7 +584,7 @@ async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(r
         (gone if p["id"] == photo_id else keep).append(p)
     if not gone:
         raise HTTPException(status_code=404, detail="Photo not found.")
-    await _remove_files([p["path"] for p in gone])
+    await _remove_files([path for p in gone for path in _photo_paths(p)])
     g["photos"] = keep
     g["favorites"] = [i for i in g.get("favorites", []) if i != photo_id]
     g["updated_at"] = _now()
