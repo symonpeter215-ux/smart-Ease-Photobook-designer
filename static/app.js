@@ -4,12 +4,14 @@
  */
 
 // Direct Online Cloud Connection (NO local server needed)
-const PROD_API_BASE = 'https://smart-ease-photobook-designer.onrender.com';
-// Served by the Render server -> same origin. Opened elsewhere -> talk to production
+// Our own domain (some mobile networks can't look up onrender.com); the Render address works too.
+const PROD_API_BASE = 'https://api.easecreativesuite.com';
+// Served by the server itself (either address) -> same origin. Opened elsewhere -> talk to production
 // (set localStorage 'se_api_same_origin' = '1' to test against a locally running server).
 let _sameOriginApi = false;
 try { _sameOriginApi = localStorage.getItem('se_api_same_origin') === '1'; } catch (_) {}
-const API_BASE = (window.location.hostname.includes('onrender.com') || _sameOriginApi) ? '' : PROD_API_BASE;
+const _onServer = window.location.hostname.includes('onrender.com') || window.location.hostname === 'api.easecreativesuite.com';
+const API_BASE = (_onServer || _sameOriginApi) ? '' : PROD_API_BASE;
 
 const _nativeFetch = window.fetch;
 const ADMIN_TOKEN_KEY = 'se_admin_token';
