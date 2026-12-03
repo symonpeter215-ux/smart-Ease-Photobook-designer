@@ -67,7 +67,7 @@ GALLERY_PLANS = {
              "packageId": ""},
     "basic": {"name": "Basic", "price": 6, "maxBytes": 10 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
               "maxPhotos": MAX_PHOTOS_PER_GALLERY, "packageId": "pkg_gallery_basic"},
-    "pro": {"name": "Pro", "price": 12, "maxBytes": 30 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
+    "pro": {"name": "Pro", "price": 12, "maxBytes": 40 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
             "maxPhotos": MAX_PHOTOS_PER_GALLERY, "packageId": "pkg_gallery_pro"},
 }
 PLAN_BY_PACKAGE = {v["packageId"]: k for k, v in GALLERY_PLANS.items() if v["packageId"]}
@@ -137,7 +137,7 @@ def _plans_for_sale() -> List[Dict[str, Any]]:
 
 
 def _upgrade_hint() -> str:
-    return " Upgrade to Basic ($6/month, 10 GB) or Pro ($12/month, 30 GB) for more."
+    return " Upgrade to Basic ($6/month, 10 GB) or Pro ($12/month, 40 GB) for more."
 
 
 def _bunny_password() -> str:
@@ -290,7 +290,12 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
                 raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
             if resp.status_code not in (200, 201):
                 print(f"[EaseGallery] Bunny upload failed: {resp.status_code} {resp.text[:200]}")
-                raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
+                if resp.status_code in (401, 403):
+                    # Every upload will fail until the storage password on the server is corrected.
+                    raise HTTPException(status_code=503, detail=(
+                        "Cloud storage refused the photo: the storage password set on the server is wrong "
+                        "(BUNNY_STORAGE_PASSWORD on Render). Your photos are safe on your device; try again once it is fixed."))
+                raise HTTPException(status_code=502, detail=f"The photo could not be saved to cloud storage (code {resp.status_code}). Please try again.")
         else:
             full = os.path.join(LOCAL_FILES_DIR, *path.split("/"))
             os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -459,8 +464,9 @@ def _photo_out(p: Dict[str, Any], request: Request, g: Optional[Dict[str, Any]] 
 
 def _photo_paths(p: Dict[str, Any]) -> List[str]:
     """Every stored file of a photo: the original and its small and watermarked copies."""
-    return [x for x in (p.get("path"), p.get("thumb_path"), p.get("preview_path"),
-                        p.get("wmthumb_path"), p.get("wmpreview_path")) if x]
+    paths = [x for x in (p.get("path"), p.get("thumb_path"), p.get("preview_path"),
+                         p.get("wmthumb_path"), p.get("wmpreview_path")) if x]
+    return list(dict.fromkeys(paths))  # the viewer copy can be the photo itself
 
 
 def _photo_bytes(p: Dict[str, Any]) -> int:
@@ -491,7 +497,27 @@ def _gallery_out(g: Dict[str, Any], request: Request, owner_view: bool) -> Dict[
     if owner_view:
         out["pin"] = g.get("pin", "")
         out["clientPhone"] = g.get("client_phone", "")
+        out["printRequests"] = [_print_request_out(r) for r in reversed(g.get("print_requests", []))]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Print requests: the client picks photos and asks the studio for prints or photobook boards
+# (A3 / A4 / A5). The studio is notified and arranges price and payment with the client directly.
+# ---------------------------------------------------------------------------
+PRINT_PRODUCTS = {"print": "Print", "board": "Photobook board"}
+PRINT_SIZES = ("A3", "A4", "A5")
+MAX_PRINT_REQUESTS = 50
+MAX_PRINT_ITEMS = 100
+
+
+def _print_request_out(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": r.get("id", ""), "name": r.get("name", ""), "phone": r.get("phone", ""), "note": r.get("note", ""),
+            "status": r.get("status", "new"), "createdAt": r.get("created_at", ""),
+            "items": [{"photoId": i.get("photo_id", ""), "photoName": i.get("photo_name", ""),
+                       "product": i.get("product", "print"), "size": i.get("size", "A4"),
+                       "qty": int(i.get("qty", 1))} for i in r.get("items", [])],
+            "totalQty": sum(int(i.get("qty", 1)) for i in r.get("items", []))}
 
 
 def _clean_folders(value: Any) -> List[str]:
@@ -746,15 +772,17 @@ async def delete_gallery(gid: str, user: Dict[str, Any] = Depends(require_user))
     g = _owned_gallery(gid, user)
     if g.get("is_portfolio"):
         raise HTTPException(status_code=400, detail="The studio portfolio can't be deleted; remove its photos instead.")
-    await _remove_files([path for p in g.get("photos", []) for path in _photo_paths(p)])
     _delete(GALLERIES, gid)
+    await _remove_files([path for p in g.get("photos", []) for path in _photo_paths(p)])
     return {"success": True}
 
 
 @router.post("/galleries/{gid}/photos")
-async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "",
+async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "", preview: int = 0,
                        user: Dict[str, Any] = Depends(require_user)):
-    """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders."""
+    """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders.
+    preview=1: the app sent a screen-size copy (fast upload), so the same file is also the viewer copy
+    and no separate 'preview' needs uploading."""
     g = _owned_gallery(gid, user)
     _require_file_storage()
     content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -771,7 +799,7 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
         gb = plan["maxBytes"] / GB
         raise HTTPException(status_code=402, detail=f"Your Ease Gallery storage ({gb:g} GB, {plan['name']}) is full. "
                                                     f"Delete old galleries to make room" +
-                                                    (", or upgrade to Pro ($12/month, 30 GB)." if plan["id"] != "pro" else "."))
+                                                    (", or upgrade to Pro ($12/month, 40 GB)." if plan["id"] != "pro" else "."))
 
     photo_id = secrets.token_urlsafe(6)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ALLOWED_TYPES[content_type]}"
@@ -779,6 +807,8 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
 
     clean_name = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"photo{ALLOWED_TYPES[content_type]}"
     photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": content_type, "added_at": _now()}
+    if preview and content_type in ("image/jpeg", "image/webp"):
+        photo["preview_path"] = path
     # Re-read so two uploads finishing together don't overwrite each other's entry.
     g = _owned_gallery(gid, user)
     folder_names = {n.lower(): n for n in g.get("folders", [])}
@@ -825,7 +855,7 @@ async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: 
         photo["w"], photo["h"] = int(w), int(h)
     g["updated_at"] = _now()
     _put(GALLERIES, g)
-    if old:
+    if old and old != photo.get("path"):  # the viewer copy may be the photo itself (fast upload)
         await _remove_files([old])
     return {"success": True, "photo": _photo_out(photo, request)}
 
@@ -887,13 +917,15 @@ async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(r
         (gone if p["id"] == photo_id else keep).append(p)
     if not gone:
         raise HTTPException(status_code=404, detail="Photo not found.")
-    await _remove_files([path for p in gone for path in _photo_paths(p)])
     g["photos"] = keep
     g["favorites"] = [i for i in g.get("favorites", []) if i != photo_id]
     if g.get("cover_photo_id") == photo_id:
         g["cover_photo_id"] = ""
     g["updated_at"] = _now()
+    # Save BEFORE deleting the files: nothing may run between reading the gallery and saving it, or two
+    # deletes (or a delete and an upload) at once would put back a removed photo whose files are gone.
     _put(GALLERIES, g)
+    await _remove_files([path for p in gone for path in _photo_paths(p)])
     return {"success": True}
 
 
@@ -1026,6 +1058,68 @@ async def public_gallery_favorites(gid: str, request: Request, payload: Dict[str
     # In "favorites only" mode what the client may download changes with their hearts.
     return {"success": True, "favorites": g["favorites"],
             "canDownload": [p["id"] for p in g.get("photos", []) if _can_download(g, p["id"])]}
+
+
+@router.post("/public/gallery/{gid}/prints")
+async def public_request_prints(gid: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    """The client asks the studio for prints / photobook boards of chosen photos."""
+    g = _get(GALLERIES, gid)
+    if not g or g.get("is_portfolio"):
+        raise HTTPException(status_code=404, detail="Gallery not found.")
+    if g.get("is_locked"):
+        raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
+    _refuse_if_expired(g)
+    _check_pin(g, payload.get("pin", ""), request)
+    by_id = {p["id"]: p for p in g.get("photos", [])}
+    items, seen = [], set()
+    for raw in (payload.get("items") or [])[:MAX_PRINT_ITEMS]:
+        if not isinstance(raw, dict):
+            continue
+        pid, product, size = str(raw.get("photoId") or ""), raw.get("product"), raw.get("size")
+        if pid not in by_id or product not in PRINT_PRODUCTS or size not in PRINT_SIZES:
+            continue
+        try:
+            qty = max(1, min(99, int(raw.get("qty") or 1)))
+        except (TypeError, ValueError):
+            qty = 1
+        key = (pid, product, size)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({"photo_id": pid, "photo_name": by_id[pid].get("name", ""), "product": product,
+                      "size": size, "qty": qty})
+    if not items:
+        raise HTTPException(status_code=400, detail="Choose at least one photo, a product and a size.")
+    requests_ = g.setdefault("print_requests", [])
+    if sum(1 for r in requests_ if r.get("status", "new") == "new") >= MAX_PRINT_REQUESTS:
+        raise HTTPException(status_code=429, detail="Too many open print requests. Please contact the studio.")
+    req = {"id": secrets.token_urlsafe(6), "name": _clean_text(payload.get("name"), 60),
+           "phone": _clean_phone(payload.get("phone")), "note": _clean_text(payload.get("note"), 500),
+           "items": items, "status": "new", "created_at": _now()}
+    requests_.append(req)
+    del requests_[:-MAX_PRINT_REQUESTS * 2]  # keep the newest only
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    _add_event(g, "prints", count=sum(i["qty"] for i in items), merge_minutes=0)
+    return {"success": True, "request": _print_request_out(req)}
+
+
+@router.patch("/galleries/{gid}/prints/{rid}")
+async def update_print_request(gid: str, rid: str, request: Request, payload: Dict[str, Any] = Body(...),
+                               user: Dict[str, Any] = Depends(require_user)):
+    """The photographer marks a print request done (or back to new), or removes it."""
+    g = _owned_gallery(gid, user)
+    reqs = g.get("print_requests", [])
+    r = next((x for x in reqs if x.get("id") == rid), None)
+    if not r:
+        raise HTTPException(status_code=404, detail="Print request not found.")
+    if payload.get("remove"):
+        g["print_requests"] = [x for x in reqs if x.get("id") != rid]
+    else:
+        r["status"] = "done" if payload.get("status") == "done" else "new"
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    return {"success": True, "gallery": _gallery_out(g, request, owner_view=True)}
 
 
 MAX_LINKS_PER_REQUEST = 50

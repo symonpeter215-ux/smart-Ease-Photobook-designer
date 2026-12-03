@@ -210,8 +210,8 @@ CURRENT_PACKAGES = [
     # Ease Gallery storage plans (limits are applied in gallery_routes.py; prices for checkout too).
     ("pkg_gallery_basic", "Ease Gallery Basic (10 GB)", 6.00, "ease_gallery",
      "Ease Gallery Basic: 10 GB of client gallery storage, unlimited galleries."),
-    ("pkg_gallery_pro", "Ease Gallery Pro (30 GB)", 12.00, "ease_gallery",
-     "Ease Gallery Pro: 30 GB of client gallery storage, unlimited galleries."),
+    ("pkg_gallery_pro", "Ease Gallery Pro (40 GB)", 12.00, "ease_gallery",
+     "Ease Gallery Pro: 40 GB of client gallery storage, unlimited galleries."),
 ]
 
 
