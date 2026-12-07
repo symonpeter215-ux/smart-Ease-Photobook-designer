@@ -49,12 +49,12 @@ ADMIN = [Depends(require_admin)]
 # bundle, Lifetime) are no longer sold; existing holders keep their access.
 PLAN_OPTIONS = {
     "pkg_all_in_one": [(1, 9.13), (6, 45.65), (12, 91.27)],
-    "pkg_photobook": [(1, 2.28), (6, 11.41), (12, 22.82)],
-    "pkg_ease_select": [(1, 2.28), (6, 11.41), (12, 22.82)],
+    "pkg_photobook": [(1, 3.49), (6, 18.58), (12, 34.87)],
+    "pkg_ease_select": [(1, 2.28), (6, 11.41), (12, 22.81)],
     "pkg_retouch_academy": [(1, 6.85), (6, 34.23), (12, 61.61)],
     # Ease School Sync: UGX 120,000 / 600,000 / 1,000,000 at the same ~4,381 UGX per USD as the other packages.
     "pkg_school_sync": [(1, 27.39), (6, 136.95), (12, 228.26)],
-    "pkg_pass_24h": [(1, 1.20)],
+    "pkg_pass_24h": [(1, 18.56)],
 }
 PLAN_SORT_ORDER = {"pkg_all_in_one": 0, "pkg_photobook": 1, "pkg_ease_select": 2, "pkg_retouch_academy": 3,
                    "pkg_school_sync": 4, "pkg_pass_24h": 5}
