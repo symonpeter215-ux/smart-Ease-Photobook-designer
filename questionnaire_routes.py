@@ -22,7 +22,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from gallery_routes import (GALLERIES, STUDIOS, _add_event, _by_owner, _clean_phone, _clean_text, _delete, _get,
-                            _now, _put)
+                            _now, _put, _require_paid_plan)
 from security import require_user
 
 router = APIRouter(prefix="/api/v1/gallery", tags=["Ease Gallery questionnaires"])
@@ -401,6 +401,7 @@ async def list_questionnaires(user: Dict[str, Any] = Depends(require_user)):
 
 @router.post("/questionnaires")
 async def create_questionnaire(payload: Dict[str, Any] = Body(...), user: Dict[str, Any] = Depends(require_user)):
+    _require_paid_plan(user)
     category = str(payload.get("category") or "")
     if category not in CATEGORIES:
         raise HTTPException(status_code=400, detail="Please choose the event category.")

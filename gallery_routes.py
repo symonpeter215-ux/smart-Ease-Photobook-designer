@@ -63,7 +63,8 @@ EVENTS = "ease_gallery_events"         # notifications for the photographer (ope
 # ---------------------------------------------------------------------------
 GB = 1024 ** 3
 GALLERY_PLANS = {
-    "free": {"name": "Free Trial", "price": 0, "maxBytes": 2 * GB, "maxClientGalleries": 1, "maxPhotos": 50,
+    # No free trial: without a paid plan nothing can be created or uploaded ("free" = no plan yet).
+    "free": {"name": "No Plan", "price": 0, "maxBytes": 0, "maxClientGalleries": 0, "maxPhotos": 0,
              "packageId": ""},
     "basic": {"name": "Basic", "price": 6, "maxBytes": 10 * GB, "maxClientGalleries": MAX_GALLERIES_PER_ACCOUNT,
               "maxPhotos": MAX_PHOTOS_PER_GALLERY, "packageId": "pkg_gallery_basic"},
@@ -95,6 +96,15 @@ def _user_plan(user: Dict[str, Any]) -> Dict[str, Any]:
     best, expiry = "free", None
     try:
         conn = get_db_connection()
+        # Smart Ease admin accounts (ADMIN_EMAILS) always have Pro, so the studio owner can use and test the app.
+        email = (user.get("email") or "").strip().lower()
+        if not email:
+            row = conn.execute("SELECT email FROM users WHERE id = ?", (user["id"],)).fetchone()
+            email = (row["email"] if row else "") or ""
+        from security import ADMIN_EMAILS
+        if email.strip().lower() in ADMIN_EMAILS:
+            conn.close()
+            return {"id": "pro", "expiryDate": None, **GALLERY_PLANS["pro"]}
         rows = conn.execute(
             f"""SELECT package_id, status, expiry_date FROM subscriptions
                 WHERE user_id = ? AND payment_status = 'Verified'
@@ -138,6 +148,18 @@ def _plans_for_sale() -> List[Dict[str, Any]]:
 
 def _upgrade_hint() -> str:
     return " Upgrade to Basic ($6/month, 10 GB) or Pro ($12/month, 40 GB) for more."
+
+
+PLAN_REQUIRED = ("Ease Gallery starts after payment. Choose Basic ($6/month, 10 GB) or Pro ($12/month, 40 GB) "
+                 "to create galleries, upload photos and send questionnaires.")
+
+
+def _require_paid_plan(user: Dict[str, Any]) -> Dict[str, Any]:
+    """No free trial: creating galleries, uploading and questionnaires need an active paid plan."""
+    plan = _user_plan(user)
+    if plan["id"] == "free":
+        raise HTTPException(status_code=402, detail=PLAN_REQUIRED)
+    return plan
 
 
 def _bunny_password() -> str:
@@ -699,10 +721,10 @@ async def create_gallery(request: Request, payload: Dict[str, Any] = Body(...), 
         raise HTTPException(status_code=400, detail="Please enter the client name.")
     if len(pin) < 4:
         raise HTTPException(status_code=400, detail="The access PIN must be at least 4 characters.")
+    plan = _require_paid_plan(user)
     mine = _by_owner(GALLERIES, user["id"])
     if len(mine) >= MAX_GALLERIES_PER_ACCOUNT:
         raise HTTPException(status_code=400, detail=f"You can have up to {MAX_GALLERIES_PER_ACCOUNT} galleries. Delete old ones first.")
-    plan = _user_plan(user)
     if sum(1 for x in mine if not x.get("is_portfolio")) >= plan["maxClientGalleries"]:
         raise HTTPException(status_code=402, detail=(
             f"Your free trial includes {plan['maxClientGalleries']} client gallery of up to {plan['maxPhotos']} photos."
@@ -784,11 +806,11 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
     preview=1: the app sent a screen-size copy (fast upload), so the same file is also the viewer copy
     and no separate 'preview' needs uploading."""
     g = _owned_gallery(gid, user)
+    plan = _require_paid_plan(user)
     _require_file_storage()
     content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type not in ALLOWED_TYPES:
         raise HTTPException(status_code=415, detail="Only photos can be uploaded (JPG, PNG, WebP, HEIC).")
-    plan = _user_plan(user)
     if len(g.get("photos", [])) >= plan["maxPhotos"]:
         raise HTTPException(status_code=402 if plan["id"] == "free" else 400, detail=(
             f"Your free trial allows {plan['maxPhotos']} photos per gallery." + _upgrade_hint()
