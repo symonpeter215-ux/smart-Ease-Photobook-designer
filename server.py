@@ -20,6 +20,7 @@ if BASE_DIR not in sys.path:
 from database import init_db
 from api_routes import router as api_router
 from gallery_routes import router as gallery_router
+from questionnaire_routes import router as questionnaire_router
 from billing_routes import router as billing_router
 from sign_routes import router as sign_router
 
@@ -44,6 +45,7 @@ app.add_middleware(
 # Mount API
 app.include_router(api_router)
 app.include_router(gallery_router)  # Ease Gallery client photo delivery
+app.include_router(questionnaire_router)  # Ease Gallery event questionnaires (clients fill them in by link)
 app.include_router(billing_router)  # Ease Billing receipt sync (keeps the Bunny key off the web app)
 app.include_router(sign_router)  # Ease Sign: contracts clients sign online
 

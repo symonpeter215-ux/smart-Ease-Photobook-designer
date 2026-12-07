@@ -909,6 +909,15 @@ async def mark_notifications_read(user: Dict[str, Any] = Depends(require_user)):
     return {"success": True}
 
 
+@router.delete("/notifications")
+async def clear_notifications(user: Dict[str, Any] = Depends(require_user)):
+    """The photographer clears their client-activity history (only their own)."""
+    events = _by_owner(EVENTS, user["id"])
+    for e in events:
+        _delete(EVENTS, e["_id"])
+    return {"success": True, "removed": len(events)}
+
+
 @router.delete("/galleries/{gid}/photos/{photo_id}")
 async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(require_user)):
     g = _owned_gallery(gid, user)
