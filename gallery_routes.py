@@ -25,7 +25,7 @@ import re
 import secrets
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -50,6 +50,37 @@ ALLOWED_TYPES = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "image/heic": ".heic", "image/heif": ".heif", "image/gif": ".gif",
 }
+
+# Other files delivered to clients: videos, audio, PDFs and anything else (documents, RAW, ZIP...).
+# Files are served from the website's own domain, so only extensions on these lists keep their extension;
+# any other file (including .html, .svg, .js) is stored as ".bin" and can only be downloaded, never run
+# as a web page. The client still gets the original file name.
+MAX_FILE_BYTES = 4 * 1024 ** 3
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
+AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".aac", ".ogg", ".oga", ".flac", ".opus", ".wma", ".aif", ".aiff"}
+OTHER_SAFE_EXTS = {".pdf", ".zip", ".rar", ".7z", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt",
+                   ".csv", ".rtf", ".odt", ".ods", ".odp", ".psd", ".ai", ".eps", ".tif", ".tiff", ".cr2", ".cr3",
+                   ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".heic", ".heif", ".jpg", ".jpeg", ".png",
+                   ".webp", ".gif", ".bmp", ".indd", ".lrtemplate", ".srt", ".vtt"}
+
+
+def _file_kind(content_type: str, name: str) -> str:
+    """'image' (handled as a photo), 'video', 'audio', 'pdf' or 'file'."""
+    ext = os.path.splitext(name or "")[1].lower()
+    if content_type in ALLOWED_TYPES:
+        return "image"
+    if content_type.startswith("video/") or ext in VIDEO_EXTS:
+        return "video"
+    if content_type.startswith("audio/") or ext in AUDIO_EXTS:
+        return "audio"
+    if content_type == "application/pdf" or ext == ".pdf":
+        return "pdf"
+    return "file"
+
+
+def _stored_ext(name: str) -> str:
+    ext = os.path.splitext(name or "")[1].lower()
+    return ext if ext in VIDEO_EXTS | AUDIO_EXTS | OTHER_SAFE_EXTS else ".bin"
 
 GALLERIES = "ease_galleries"
 STUDIOS = "ease_gallery_studios"
@@ -112,17 +143,44 @@ def _user_plan(user: Dict[str, Any]) -> Dict[str, Any]:
             (user["id"], *PLAN_BY_PACKAGE.keys())).fetchall()
         conn.close()
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        last_end = ""   # when the most recent paid plan ran out (for the account pause)
         for r in rows:
+            end = str(r["expiry_date"] or "").replace("T", " ")[:19]
+            if end and last_end < end <= now:   # only plans that really ran out (not a cancelled future date)
+                last_end = end
             if r["status"] not in ("Active", "Expiring Soon", "Lifetime"):
                 continue
-            if r["expiry_date"] and str(r["expiry_date"]).replace("T", " ")[:19] < now:
+            if end and end < now:
                 continue
             plan = PLAN_BY_PACKAGE[r["package_id"]]
             if GALLERY_PLANS[plan]["price"] > GALLERY_PLANS[best]["price"]:
                 best, expiry = plan, r["expiry_date"]
     except Exception as e:
         print(f"[EaseGallery] Plan lookup failed for {user.get('id')}: {e}")
-    return {"id": best, "expiryDate": expiry, **GALLERY_PLANS[best]}
+        return {"id": best, "expiryDate": expiry, **GALLERY_PLANS[best]}
+    out = {"id": best, "expiryDate": expiry, **GALLERY_PLANS[best]}
+    if best == "free" and last_end:
+        # The plan ran out: client galleries stay open for PAUSE_AFTER_DAYS, then clients see "paused".
+        ended = datetime.strptime(last_end[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        pauses = ended + timedelta(days=PAUSE_AFTER_DAYS)
+        out.update({"endedOn": ended.strftime("%Y-%m-%d"), "pausesOn": pauses.strftime("%Y-%m-%d"),
+                    "paused": datetime.now(timezone.utc) >= pauses})
+    return out
+
+
+# A photographer whose plan ran out keeps their client galleries open for about 2 months; after that the
+# client's gallery page shows ACCOUNT_PAUSED instead of the photos (nothing is deleted; paying reopens it).
+PAUSE_AFTER_DAYS = 60
+ACCOUNT_PAUSED = "This studio's account is paused. Please contact the studio."
+
+
+def _owner_paused(owner_id: str) -> bool:
+    return bool(owner_id) and bool(_user_plan({"id": owner_id}).get("paused"))
+
+
+def _refuse_if_paused(g: Dict[str, Any]):
+    if _owner_paused(g.get("owner_id", "")):
+        raise HTTPException(status_code=423, detail=ACCOUNT_PAUSED)
 
 
 def _plans_for_sale() -> List[Dict[str, Any]]:
@@ -289,7 +347,7 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
     if declared <= 0:
         raise HTTPException(status_code=411, detail="The photo could not be read. Please try again.")
     if declared > max_bytes:
-        raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+        raise HTTPException(status_code=413, detail=f"This file is larger than {max_bytes // (1024 * 1024)} MB.")
     size = 0
     key = _bunny_password()
     async with (_UPLOAD_SLOTS if limited else _NoLimit()):
@@ -306,7 +364,7 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
                     resp = await client.put(f"{BUNNY_STORAGE_URL}/{path}", content=chunks(), headers={
                         "AccessKey": key, "Content-Type": content_type, "Content-Length": str(declared)})
             except _TooLarge:
-                raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+                raise HTTPException(status_code=413, detail=f"This file is larger than {max_bytes // (1024 * 1024)} MB.")
             except httpx.HTTPError as e:
                 print(f"[EaseGallery] Bunny upload error: {e}")
                 raise HTTPException(status_code=502, detail="The photo could not be saved to cloud storage. Please try again.")
@@ -330,7 +388,7 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
                         fh.write(chunk)
             except _TooLarge:
                 os.remove(full)
-                raise HTTPException(status_code=413, detail=f"This photo is larger than {max_bytes // (1024 * 1024)} MB.")
+                raise HTTPException(status_code=413, detail=f"This file is larger than {max_bytes // (1024 * 1024)} MB.")
     if size == 0:
         await _remove_files([path])
         raise HTTPException(status_code=400, detail="The photo file is empty.")
@@ -466,11 +524,24 @@ def _photo_out(p: Dict[str, Any], request: Request, g: Optional[Dict[str, Any]] 
     wmThumbUrl / wmPreviewUrl = watermarked copies. Client: never the original (downloads go through
     /download); clean or watermarked copies depending on the gallery's download setting."""
     f = lambda key: _file_url(p[key], request) if p.get(key) else ""
+    kind = p.get("kind", "image")
     out = {"id": p["id"], "name": p.get("name", ""), "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
-           "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", "")}
+           "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", ""), "kind": kind,
+           "type": p.get("type", "")}
     if owner_view or g is None:
         out.update({"url": f("path"), "thumbUrl": f("thumb_path"), "previewUrl": f("preview_path"),
                     "wmThumbUrl": f("wmthumb_path"), "wmPreviewUrl": f("wmpreview_path")})
+        if kind != "image":
+            out["previewUrl"] = f("path")   # videos / audio / PDFs play or open from the file itself
+        return out
+    if kind != "image":
+        # Videos, audio, PDFs, other files: the small picture is a still from the video (if any); the file
+        # itself plays or opens in the viewer, except while the gallery is watermarked (proofing / unpaid).
+        if _is_watermarked(g):
+            out.update({"url": "", "thumbUrl": f("wmthumb_path"), "previewUrl": "", "watermarked": True})
+        else:
+            out.update({"url": "", "thumbUrl": f("thumb_path"), "previewUrl": f("path"), "watermarked": False})
+        out["canDownload"] = _can_download(g, p["id"])
         return out
     if _is_watermarked(g):
         # No watermarked copy yet: nothing is shown until the photographer's app makes one.
@@ -705,6 +776,9 @@ async def my_galleries(request: Request, user: Dict[str, Any] = Depends(require_
         "plan": {"id": plan["id"], "name": plan["name"], "price": plan["price"], "expiryDate": plan["expiryDate"],
                  "maxBytes": plan["maxBytes"], "maxClientGalleries": plan["maxClientGalleries"],
                  "maxPhotos": plan["maxPhotos"],
+                 # Plan ran out: when client galleries show "paused" (endedOn + 60 days).
+                 "endedOn": plan.get("endedOn", ""), "pausesOn": plan.get("pausesOn", ""),
+                 "paused": bool(plan.get("paused")),
                  "clientGalleries": sum(1 for g in galleries if not g.get("is_portfolio"))},
         "plans": _plans_for_sale(),
         "galleries": [_gallery_out(g, request, owner_view=True) for g in galleries],
@@ -808,9 +882,8 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
     g = _owned_gallery(gid, user)
     plan = _require_paid_plan(user)
     _require_file_storage()
-    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if content_type not in ALLOWED_TYPES:
-        raise HTTPException(status_code=415, detail="Only photos can be uploaded (JPG, PNG, WebP, HEIC).")
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower() or "application/octet-stream"
+    kind = _file_kind(content_type, name)
     if len(g.get("photos", [])) >= plan["maxPhotos"]:
         raise HTTPException(status_code=402 if plan["id"] == "free" else 400, detail=(
             f"Your free trial allows {plan['maxPhotos']} photos per gallery." + _upgrade_hint()
@@ -824,12 +897,20 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
                                                     (", or upgrade to Pro ($12/month, 40 GB)." if plan["id"] != "pro" else "."))
 
     photo_id = secrets.token_urlsafe(6)
-    path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ALLOWED_TYPES[content_type]}"
-    size = await _stream_to_storage(path, request, content_type, MAX_PHOTO_BYTES)
+    if kind == "image":
+        ext, store_type, limit = ALLOWED_TYPES[content_type], content_type, MAX_PHOTO_BYTES
+    else:
+        ext = _stored_ext(name)
+        # Media keeps its type so it plays in the browser; everything else is a plain download.
+        store_type = content_type if kind in ("video", "audio", "pdf") and ext != ".bin" else "application/octet-stream"
+        limit = MAX_FILE_BYTES
+    path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ext}"
+    size = await _stream_to_storage(path, request, store_type, limit)
 
-    clean_name = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"photo{ALLOWED_TYPES[content_type]}"
-    photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": content_type, "added_at": _now()}
-    if preview and content_type in ("image/jpeg", "image/webp"):
+    clean_name = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"{kind}{ext}"
+    photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": store_type, "kind": kind,
+             "added_at": _now()}
+    if preview and kind == "image" and content_type in ("image/jpeg", "image/webp"):
         photo["preview_path"] = path
     # Re-read so two uploads finishing together don't overwrite each other's entry.
     g = _owned_gallery(gid, user)
@@ -1038,6 +1119,8 @@ def _cover_thumb_url(g: Dict[str, Any], request: Request) -> str:
     for p in ([chosen] if chosen else []) + list(reversed(photos)):
         if _is_watermarked(g):
             path = p.get("wmthumb_path") or p.get("wmpreview_path")
+        elif p.get("kind", "image") != "image":
+            path = p.get("thumb_path")   # a video's still; never the video or document itself
         else:
             path = p.get("thumb_path") or p.get("preview_path") or p.get("path")
         if path:
@@ -1055,6 +1138,7 @@ async def public_gallery_info(gid: str, request: Request):
     studio = _studio_public(owner, request, for_visitors=True)
     return {"success": True, "gallery": {"id": gid, "client": g.get("client", ""), "title": g.get("title", ""),
                                          "isLocked": bool(g.get("is_locked")), "ownerId": owner,
+                                         "isPaused": _owner_paused(owner), "pausedMessage": ACCOUNT_PAUSED,
                                          "coverUrl": _cover_thumb_url(g, request), **_expiry_info(g)},
             "studio": studio, "reviews": _approved_reviews(owner) if studio["published"] else []}
 
@@ -1067,6 +1151,7 @@ async def public_gallery_unlock(gid: str, request: Request, payload: Dict[str, A
     if g.get("is_locked"):
         raise HTTPException(status_code=423, detail="This collection is locked by the studio. Please contact the studio.")
     _refuse_if_expired(g)
+    _refuse_if_paused(g)
     _check_pin(g, payload.get("pin", ""), request)
     _add_event(g, "opened", merge_minutes=60)
     return {"success": True, "gallery": _gallery_out(g, request, owner_view=False)}
@@ -1080,6 +1165,7 @@ async def public_gallery_favorites(gid: str, request: Request, payload: Dict[str
     if g.get("is_locked"):
         raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
     _refuse_if_expired(g)
+    _refuse_if_paused(g)
     _check_pin(g, payload.get("pin", ""), request)
     ids = {p["id"] for p in g.get("photos", [])}
     g["favorites"] = [i for i in (payload.get("photoIds") or []) if i in ids][:MAX_PHOTOS_PER_GALLERY]
@@ -1100,6 +1186,7 @@ async def public_request_prints(gid: str, request: Request, payload: Dict[str, A
     if g.get("is_locked"):
         raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
     _refuse_if_expired(g)
+    _refuse_if_paused(g)
     _check_pin(g, payload.get("pin", ""), request)
     by_id = {p["id"]: p for p in g.get("photos", [])}
     items, seen = [], set()
@@ -1166,6 +1253,7 @@ async def public_gallery_download(gid: str, request: Request, payload: Dict[str,
     if g.get("is_locked"):
         raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
     _refuse_if_expired(g)
+    _refuse_if_paused(g)
     _check_pin(g, payload.get("pin", ""), request)
     wanted = [str(i) for i in (payload.get("photoIds") or [])][:MAX_LINKS_PER_REQUEST]
     by_id = {p["id"]: p for p in g.get("photos", [])}
@@ -1181,7 +1269,8 @@ async def public_gallery_download(gid: str, request: Request, payload: Dict[str,
         total = int(payload.get("total") or len(allowed))
         _add_event(g, "downloaded", count=len(allowed), all_photos=bool(payload.get("all")) and
                    total >= len(g.get("photos", [])), merge_minutes=30)
-    return {"success": True, "photos": [{"id": p["id"], "name": p.get("name", ""),
+    return {"success": True, "photos": [{"id": p["id"], "name": p.get("name", ""), "kind": p.get("kind", "image"),
+                                         "size": p.get("size", 0),
                                          "url": _file_url(p["path"], request)} for p in allowed]}
 
 
@@ -1193,7 +1282,7 @@ async def public_studio(owner_id: str, request: Request):
     if not galleries and not _get(STUDIOS, owner_id):
         raise HTTPException(status_code=404, detail="Studio not found.")
     if not _studio_is_published(owner_id):
-        raise HTTPException(status_code=402, detail=STUDIO_NOT_PUBLISHED)
+        raise HTTPException(status_code=402, detail=ACCOUNT_PAUSED if _owner_paused(owner_id) else STUDIO_NOT_PUBLISHED)
     return {"success": True, "studio": _studio_public(owner_id, request),
             "portfolio": [_photo_out(p, request) for p in (portfolio or {}).get("photos", [])],
             "reviews": _approved_reviews(owner_id)}
