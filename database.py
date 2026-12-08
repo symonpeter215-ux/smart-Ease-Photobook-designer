@@ -195,8 +195,8 @@ def init_db():
 # Packages on sale (Ease Creative Suite). product_access: a single product id, 'both'
 # (Photobook + Ease Select, old bundle) or 'all' (every Ease Creative Suite app).
 CURRENT_PACKAGES = [
-    ("pkg_all_in_one", "All-in-One (Photobook + Ease Select + Retouching Academy)", 9.13, "all",
-     "One subscription for Smart Ease Photobook Studio, Ease Select and Ease Retouching Academy."),
+    ("pkg_all_in_one", "All-in-One (Photobook + Ease Select + Ease Retouch Beta)", 9.13, "all",
+     "One subscription for Smart Ease Photobook Studio, Ease Select and Ease Retouch Beta."),
     ("pkg_photobook", "Smart Ease Photobook Studio", 3.49, "photobook",
      "Subscription for Smart Ease Photobook Studio."),
     ("pkg_ease_select", "Ease Select", 2.28, "ease_select",
@@ -205,8 +205,10 @@ CURRENT_PACKAGES = [
      "Subscription for Ease Retouch Beta."),
     ("pkg_school_sync", "Ease School Sync", 27.39, "school_sync",
      "Subscription for Ease School Sync: school records, parent portal, staff accounts and SMS."),
-    ("pkg_pass_24h", "24-Hour Complete Suite Pass", 18.56, "all",
-     "24-hour full commercial access across Smart Ease Photobook Studio, Ease Select and Ease Retouching Academy."),
+    ("pkg_ease_sync", "Ease Sync", 6.00, "ease_sync",
+     "Subscription for Ease Sync: multi-camera audio sync and automatic video editing."),
+    ("pkg_pass_24h", "24-Hour Complete Suite Pass", 18.56, "suite_pass",
+     "24-hour full commercial access across Smart Ease Photobook Studio, Ease Select, Ease Retouch Beta and Ease Sync."),
     # Ease Gallery storage plans (limits are applied in gallery_routes.py; prices for checkout too).
     ("pkg_gallery_basic", "Ease Gallery Basic (10 GB)", 6.00, "ease_gallery",
      "Ease Gallery Basic: 10 GB of client gallery storage, unlimited galleries."),

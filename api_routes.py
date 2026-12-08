@@ -54,10 +54,12 @@ PLAN_OPTIONS = {
     "pkg_retouch_academy": [(1, 6.85), (6, 34.23), (12, 61.61)],
     # Ease School Sync: UGX 120,000 / 600,000 / 1,000,000 at the same ~4,381 UGX per USD as the other packages.
     "pkg_school_sync": [(1, 27.39), (6, 136.95), (12, 228.26)],
+    # Ease Sync is sold on its own (not part of All-in-One); the 24-hour pass opens it too.
+    "pkg_ease_sync": [(1, 6.00), (6, 30.00), (12, 60.00)],
     "pkg_pass_24h": [(1, 18.56)],
 }
 PLAN_SORT_ORDER = {"pkg_all_in_one": 0, "pkg_photobook": 1, "pkg_ease_select": 2, "pkg_retouch_academy": 3,
-                   "pkg_school_sync": 4, "pkg_pass_24h": 5}
+                   "pkg_ease_sync": 4, "pkg_school_sync": 5, "pkg_pass_24h": 6}
 PASS_DURATION_DAYS = {"pkg_pass_24h": 1}
 DAYS_PER_MONTH = 30
 CARD_MIN_USD = float(os.environ.get("LIVEPAY_CARD_MIN_USD") or 1)
@@ -95,16 +97,19 @@ def whop_plan_lookup(plan_id: Optional[str]):
                 return pkg_id, m
     return None, None
 
-# Ease Creative Suite apps and which package access values unlock them. Ease School Sync is sold on its own:
-# the All-in-One package ('all') covers the Creative Suite only.
+# Ease Creative Suite apps and which package access values unlock them. Ease School Sync and Ease Sync are
+# sold on their own: the All-in-One package ('all') covers Photobook, Ease Select and Ease Retouch Beta only.
+# The 24-hour pass ('suite_pass') covers those three plus Ease Sync.
 CREATIVE_SUITE = ("photobook", "ease_select", "retouch_academy")
-PRODUCTS = CREATIVE_SUITE + ("school_sync",)
+PRODUCTS = CREATIVE_SUITE + ("ease_sync", "school_sync")
 ACCESS_COVERS = {
     "all": set(CREATIVE_SUITE),
+    "suite_pass": set(CREATIVE_SUITE) | {"ease_sync"},
     "both": {"photobook", "ease_select"},  # old bundle / lifetime holders
     "photobook": {"photobook"},
     "ease_select": {"ease_select"},
     "retouch_academy": {"retouch_academy"},
+    "ease_sync": {"ease_sync"},
     "school_sync": {"school_sync"},
 }
 
@@ -117,6 +122,8 @@ def normalize_product(product: Optional[str]) -> str:
         return "retouch_academy"
     if p in ("school_sync", "ease_school_sync", "schoolsync", "easeschoolsync"):
         return "school_sync"
+    if p in ("ease_sync", "easesync", "ease_video_sync"):
+        return "ease_sync"
     return "photobook"
 
 
@@ -488,9 +495,16 @@ async def get_users(
         has_retouch = any(s["package_id"] == "pkg_retouch_academy" for s in active_subs)
         has_school = any(s["package_id"] == "pkg_school_sync" for s in active_subs)
         has_pass_24h = any(s["package_id"] == "pkg_pass_24h" for s in active_subs)
+        has_sync = any(s["package_id"] == "pkg_ease_sync" for s in active_subs)
         has_creative = has_all_in_one or has_retouch or has_lifetime or has_bundle or has_ind_pb or has_ind_es or has_pass_24h
 
-        if has_school and not has_creative:
+        if has_sync and not has_creative and not has_school:
+            u["app_access_code"] = "independent_ease_sync"
+            u["app_access_label"] = "Ease Sync (Independent Sub)"
+            u["app_access_category"] = "independent"
+            u["app_access_badge"] = "badge-teal"
+            u["product_owned"] = "Ease Sync"
+        elif has_school and not has_creative:
             u["app_access_code"] = "independent_school_sync"
             u["app_access_label"] = "Ease School Sync (Independent Sub)"
             u["app_access_category"] = "independent"
@@ -510,10 +524,10 @@ async def get_users(
             u["product_owned"] = "All Ease Creative Suite apps (24h Pass)"
         elif has_retouch and not (has_lifetime or has_bundle or has_ind_pb or has_ind_es):
             u["app_access_code"] = "independent_retouch_academy"
-            u["app_access_label"] = "Retouching Academy (Independent Sub)"
+            u["app_access_label"] = "Ease Retouch Beta (Independent Sub)"
             u["app_access_category"] = "independent"
             u["app_access_badge"] = "badge-purple"
-            u["product_owned"] = "Ease Retouching Academy"
+            u["product_owned"] = "Ease Retouch Beta"
         elif has_lifetime:
             u["app_access_code"] = "both_lifetime"
             u["app_access_label"] = "Both Apps (Lifetime Pro)"
@@ -560,7 +574,12 @@ async def get_users(
                     u["app_access_badge"] = "badge-danger"
                 elif pkg == "pkg_retouch_academy":
                     u["app_access_code"] = "independent_retouch_academy"
-                    u["app_access_label"] = "Retouching Academy (Expired)"
+                    u["app_access_label"] = "Ease Retouch Beta (Expired)"
+                    u["app_access_category"] = "independent"
+                    u["app_access_badge"] = "badge-danger"
+                elif pkg == "pkg_ease_sync":
+                    u["app_access_code"] = "independent_ease_sync"
+                    u["app_access_label"] = "Ease Sync (Expired)"
                     u["app_access_category"] = "independent"
                     u["app_access_badge"] = "badge-danger"
                 elif pkg == "pkg_school_sync":
