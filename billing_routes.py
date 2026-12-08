@@ -17,6 +17,7 @@ Environment:
   BUNNY_STORAGE_PASSWORD   storage zone password (already set for Ease Gallery)
 """
 
+import hashlib
 import secrets
 import time
 from typing import Any, Dict, Tuple
@@ -39,7 +40,39 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _TOKEN_CACHE: Dict[str, Tuple[str, float]] = {}
 
 
+# Long sign-ins. A Google access token lasts one hour, after which phones and office computers stopped
+# syncing until someone signed in again. After a Google sign-in the app asks for an Ease session
+# (POST /session): a random code kept on the device and sent as X-Ease-Session. Only its SHA-256 is stored.
+SESSIONS = "ease_billing_sessions"
+SESSION_DAYS = 60
+
+
+def _session_id(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _session_email(code: str) -> str:
+    """The account for a session code, or '' when the code is unknown or expired. Renews busy sessions."""
+    if not code or len(code) > 200:
+        return ""
+    doc = store._get(SESSIONS, _session_id(code))
+    now = time.time()
+    if not doc or float(doc.get("expires") or 0) <= now:
+        return ""
+    if float(doc["expires"]) - now < SESSION_DAYS * 86400 / 2:  # in use: keep it going, written rarely
+        doc["expires"] = now + SESSION_DAYS * 86400
+        store._put(SESSIONS, doc)
+    return doc.get("email") or ""
+
+
 async def _account_email(request: Request) -> str:
+    email = _session_email((request.headers.get("x-ease-session") or "").strip())
+    if email:
+        return email
+    return await _google_email(request)
+
+
+async def _google_email(request: Request) -> str:
     auth = request.headers.get("authorization") or ""
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     if not token or len(token) > 4096:
@@ -72,6 +105,26 @@ def _account(email: str) -> Dict[str, Any]:
         doc = {"_id": email, "owner_id": email, "folder": secrets.token_urlsafe(18),
                "receipts": [], "updatedAt": None, "createdAt": store._now()}
     return doc
+
+
+@router.post("/session")
+async def start_session(request: Request):
+    """Swap a fresh Google sign-in for an Ease session that lasts SESSION_DAYS (renewed while in use)."""
+    email = await _google_email(request)
+    code = secrets.token_urlsafe(32)
+    expires = time.time() + SESSION_DAYS * 86400
+    store._put(SESSIONS, {"_id": _session_id(code), "owner_id": email, "email": email,
+                          "expires": expires, "createdAt": store._now(),
+                          "device": (request.headers.get("user-agent") or "")[:160]})
+    return {"session": code, "email": email, "expiresAt": int(expires * 1000)}
+
+
+@router.delete("/session")
+async def end_session(request: Request):
+    code = (request.headers.get("x-ease-session") or "").strip()
+    if code and len(code) <= 200:
+        store._delete(SESSIONS, _session_id(code))
+    return {"ok": True}
 
 
 @router.get("/history")
