@@ -2623,6 +2623,8 @@ async def google_admin_callback(code: str = Query(default=""), state: str = Quer
     pending = _take_oauth_state(state)
     if pending and pending.get("purpose") == "gmail":
         return await _finish_gmail_connect(code, error, pending, console)
+    if pending and pending.get("purpose") == "gallery":
+        return await _finish_gallery_google(code, error, pending)
     if error or not code:
         return fail("Google sign-in was cancelled.")
     if not pending:
@@ -2645,6 +2647,80 @@ async def google_admin_callback(code: str = Query(default=""), state: str = Quer
         delete_session(result["token"])
         return fail("This Google account is not an administrator.")
     return RedirectResponse(f"{console}#admin_token={urllib.parse.quote(result['token'])}")
+
+
+# ---------- Google sign-in for Ease Gallery on phones (whole-page, no pop-up) ----------
+# Google's pop-up can't answer the app saved on an iPhone home screen (and is unreliable in phone browsers),
+# so on phones Ease Gallery sends the whole page to Google and Google brings it back to the gallery, signed in.
+# It uses the same registered return address as the admin console; the sign-in's state says where to go.
+# The session never travels in the address: the gallery gets a one-time code (2 minutes) and swaps it.
+# Google shows this address's domain ("to continue to ..."). Set GALLERY_GOOGLE_REDIRECT on Render to
+# https://api.easecreativesuite.com/api/v1/auth/google/callback once that address is added to the web client's
+# "Authorized redirect URIs" in Google Cloud: clients then see easecreativesuite.com, not onrender.com
+# (which some Ugandan mobile networks can't reach either). Until then the admin console's address is used.
+GALLERY_GOOGLE_REDIRECT = "".join(os.environ.get("GALLERY_GOOGLE_REDIRECT", "").split()) or ADMIN_GOOGLE_REDIRECT
+GALLERY_RETURN_PREFIXES = ("https://easecreativesuite.com/gallery/", "https://www.easecreativesuite.com/gallery/",
+                           "http://localhost:", "http://127.0.0.1:")
+
+
+@router.get("/auth/google/gallery-start")
+async def google_gallery_start(back: str = Query(default="https://easecreativesuite.com/gallery/")):
+    import base64, hashlib, secrets, time, urllib.parse
+    from fastapi.responses import RedirectResponse
+    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
+        raise HTTPException(status_code=503, detail="Google sign-in is not set up on the server yet.")
+    back = back.split("#", 1)[0]
+    if not back.startswith(GALLERY_RETURN_PREFIXES):
+        back = "https://easecreativesuite.com/gallery/"
+    verifier = secrets.token_urlsafe(48)
+    state = secrets.token_urlsafe(16)
+    _save_oauth_state(state, {"verifier": verifier, "created": time.time(), "purpose": "gallery", "back": back,
+                              "redirect": GALLERY_GOOGLE_REDIRECT})
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    params = {
+        "client_id": GOOGLE_CLIENT_ID, "redirect_uri": GALLERY_GOOGLE_REDIRECT, "response_type": "code",
+        "scope": "openid email profile", "code_challenge": challenge, "code_challenge_method": "S256",
+        "state": state, "prompt": "select_account",
+    }
+    return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params))
+
+
+async def _finish_gallery_google(code: str, error: str, pending: Dict[str, Any]):
+    import secrets, time, urllib.parse
+    from fastapi.responses import RedirectResponse
+    back = pending.get("back") or "https://easecreativesuite.com/gallery/"
+    fail = lambda msg: RedirectResponse(f"{back}#ease_google_error={urllib.parse.quote(msg)}")
+    if error or not code:
+        return fail("Google sign-in was cancelled.")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post("https://oauth2.googleapis.com/token", data={
+            "code": code, "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+            "redirect_uri": pending.get("redirect") or ADMIN_GOOGLE_REDIRECT, "grant_type": "authorization_code",
+            "code_verifier": pending["verifier"],
+        })
+    if resp.status_code != 200 or not resp.json().get("id_token"):
+        print(f"[GoogleAuth] gallery token exchange failed: {resp.status_code} {resp.text[:300]}")
+        return fail("Google sign-in failed. Please try again.")
+    try:
+        result = await google_auth_user({"idToken": resp.json()["id_token"], "sourceApp": "Ease Gallery",
+                                         "deviceHostname": "WebPortal"})
+    except HTTPException as e:
+        return fail(str(e.detail))
+    if not (isinstance(result, dict) and result.get("token")):
+        return fail((isinstance(result, dict) and result.get("error")) or "Google sign-in failed.")
+    one_time = secrets.token_urlsafe(24)
+    _save_oauth_state(f"gallery-login:{one_time}", {"created": time.time(), "token": result["token"],
+                                                    "user": result.get("user"), "license": result.get("license")})
+    return RedirectResponse(f"{back}#ease_google={one_time}")
+
+
+@router.post("/auth/google/gallery-claim")
+async def google_gallery_claim(payload: Dict[str, Any] = Body(...)):
+    import time
+    data = _take_oauth_state(f"gallery-login:{str(payload.get('code') or '')}")
+    if not data or time.time() - data.get("created", 0) > 120:
+        raise HTTPException(status_code=410, detail="This Google sign-in has expired. Please tap Continue with Google again.")
+    return {"success": True, "token": data["token"], "user": data.get("user"), "license": data.get("license")}
 
 
 # ---------- Admin's Gmail as the sender for password reset codes ----------

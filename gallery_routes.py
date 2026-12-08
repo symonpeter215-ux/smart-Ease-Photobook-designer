@@ -19,7 +19,6 @@ Storage allowances come from the photographer's plan (GALLERY_PLANS below).
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -232,87 +231,6 @@ def _files_base_url() -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-# ---------------------------------------------------------------------------
-# Google sign-in for the app saved on an iPhone home screen. Google's sign-in window can't send its answer
-# back into a home-screen app, so the app starts a "hand-over" here and opens google-signin.html in the
-# phone's browser window; that page signs in with Google and hands the result to the server, and the app
-# collects it (with a secret only the app has). To stop someone sending another person a sign-in link and
-# collecting their account, the page asks which of three numbers the app is showing.
-# ---------------------------------------------------------------------------
-HANDOFFS = "ease_gallery_google_handoffs"
-HANDOFF_SECS = 10 * 60
-
-
-def _handoff(hid: str) -> Dict[str, Any]:
-    h = _get(HANDOFFS, hid) if hid else None
-    if not h or _iso_age_secs(h.get("created_at", "")) > HANDOFF_SECS:
-        raise HTTPException(status_code=410, detail="This sign-in has expired. Go back to Ease Gallery and tap Continue with Google again.")
-    return h
-
-
-@router.post("/google-handoff")
-async def start_google_handoff():
-    code = 10 + secrets.randbelow(90)
-    others = set()
-    while len(others) < 2:
-        n = 10 + secrets.randbelow(90)
-        if n != code:
-            others.add(n)
-    choices = [code, *others]
-    for i in range(len(choices) - 1, 0, -1):   # shuffle
-        j = secrets.randbelow(i + 1)
-        choices[i], choices[j] = choices[j], choices[i]
-    secret = secrets.token_urlsafe(24)
-    h = {"_id": secrets.token_urlsafe(16), "secret_hash": hashlib.sha256(secret.encode()).hexdigest(),
-         "code": code, "choices": choices, "status": "waiting", "created_at": _now()}
-    _put(HANDOFFS, h)
-    return {"success": True, "id": h["_id"], "secret": secret, "code": code, "expiresIn": HANDOFF_SECS}
-
-
-@router.get("/google-handoff/{hid}")
-async def google_handoff_choices(hid: str):
-    h = _handoff(hid)
-    if h["status"] != "waiting":
-        raise HTTPException(status_code=410, detail="This sign-in link was already used. Go back to Ease Gallery.")
-    return {"success": True, "choices": h["choices"]}
-
-
-@router.post("/google-handoff/{hid}/complete")
-async def complete_google_handoff(hid: str, payload: Dict[str, Any] = Body(...)):
-    h = _handoff(hid)
-    if h["status"] != "waiting":
-        raise HTTPException(status_code=410, detail="This sign-in link was already used. Go back to Ease Gallery.")
-    if int(payload.get("choice") or 0) != h["code"]:
-        h["status"] = "refused"   # one try only, so the number can't be guessed
-        _put(HANDOFFS, h)
-        raise HTTPException(status_code=403, detail="That number is not the one Ease Gallery showed. "
-                                                    "Go back to Ease Gallery and tap Continue with Google again.")
-    from api_routes import google_auth_user   # here, not at the top: api_routes imports a lot
-    out = await google_auth_user({"idToken": str(payload.get("idToken") or ""), "sourceApp": "Ease Gallery",
-                                  "deviceHostname": "WebPortal"})
-    if not (isinstance(out, dict) and out.get("success") and out.get("token")):
-        raise HTTPException(status_code=401, detail=(isinstance(out, dict) and out.get("error")) or "Google sign-in failed.")
-    h = _get(HANDOFFS, hid) or h
-    h.update({"status": "done", "token": out["token"], "user": out.get("user"), "license": out.get("license")})
-    _put(HANDOFFS, h)
-    return {"success": True, "email": (out.get("user") or {}).get("email", "")}
-
-
-@router.post("/google-handoff/{hid}/claim")
-async def claim_google_handoff(hid: str, payload: Dict[str, Any] = Body(...)):
-    """The app collects the sign-in (only with its secret); answered once, then forgotten."""
-    h = _handoff(hid)
-    if not secrets.compare_digest(hashlib.sha256(str(payload.get("secret") or "").encode()).hexdigest(), h["secret_hash"]):
-        raise HTTPException(status_code=403, detail="Not allowed.")
-    if h["status"] == "refused":
-        _delete(HANDOFFS, hid)
-        return {"success": True, "refused": True}
-    if h["status"] != "done":
-        return {"success": True, "waiting": True}
-    _delete(HANDOFFS, hid)
-    return {"success": True, "token": h["token"], "user": h.get("user"), "license": h.get("license")}
 
 
 @router.get("/google-web-config")
