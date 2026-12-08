@@ -57,9 +57,11 @@ PLAN_OPTIONS = {
     # Ease Sync is sold on its own (not part of All-in-One); the 24-hour pass opens it too.
     "pkg_ease_sync": [(1, 6.00), (6, 30.00), (12, 60.00)],
     "pkg_pass_24h": [(1, 18.56)],
+    # Ease Business: UGX 50,000 a month; 6 months UGX 250,000 (pay 5); 1 year UGX 500,000 (pay 10).
+    "pkg_ease_business": [(1, 11.41), (6, 57.06), (12, 114.13)],
 }
 PLAN_SORT_ORDER = {"pkg_all_in_one": 0, "pkg_photobook": 1, "pkg_ease_select": 2, "pkg_retouch_academy": 3,
-                   "pkg_ease_sync": 4, "pkg_school_sync": 5, "pkg_pass_24h": 6}
+                   "pkg_ease_sync": 4, "pkg_school_sync": 5, "pkg_pass_24h": 6, "pkg_ease_business": 7}
 PASS_DURATION_DAYS = {"pkg_pass_24h": 1}
 DAYS_PER_MONTH = 30
 CARD_MIN_USD = float(os.environ.get("LIVEPAY_CARD_MIN_USD") or 1)

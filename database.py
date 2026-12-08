@@ -214,6 +214,9 @@ CURRENT_PACKAGES = [
      "Ease Gallery Basic: 10 GB of client gallery storage, unlimited galleries."),
     ("pkg_gallery_pro", "Ease Gallery Pro (40 GB)", 12.00, "ease_gallery",
      "Ease Gallery Pro: 40 GB of client gallery storage, unlimited galleries."),
+    # Ease Business (web app at /receipt/): UGX 50,000 a month. Plan checks are in billing_routes.py.
+    ("pkg_ease_business", "Ease Business", 11.41, "ease_business",
+     "Subscription for Ease Business: receipts, invoices, quotations, statements and contracts."),
 ]
 
 

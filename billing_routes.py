@@ -20,6 +20,7 @@ Environment:
 import hashlib
 import secrets
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, Tuple
 
 import httpx
@@ -125,6 +126,108 @@ async def end_session(request: Request):
     if code and len(code) <= 200:
         store._delete(SESSIONS, _session_id(code))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Plan. Ease Business is UGX 50,000 a month (6 months and 1 year cost less), package pkg_ease_business,
+# paid through the normal Smart Ease card checkout. There is no free trial: the app opens only for an
+# account with a running payment. Smart Ease admin accounts always have the plan.
+# ---------------------------------------------------------------------------
+PACKAGE_ID = "pkg_ease_business"
+UGX = {1: 50000, 6: 250000, 12: 500000}
+
+
+def _smart_user(email: str, create: bool = False) -> Dict[str, Any]:
+    """The Smart Ease customer for this Google email (made on first payment), or {}."""
+    from database import get_db_connection
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
+        if row:
+            return dict(row)
+        try:
+            from mongo_db import get_mongo_db
+            db = get_mongo_db()
+            found = db["users"].find_one({"email": email}) if db is not None else None
+            if found:
+                return {**dict(found), "id": found.get("id") or found.get("_id")}
+        except Exception as e:
+            print(f"[EaseBusiness] MongoDB customer lookup failed: {e}")
+        if not create:
+            return {}
+        now = datetime.now(timezone.utc).isoformat()
+        uid = f"USR-G-{secrets.token_hex(5).upper()}"
+        doc = {"id": uid, "smart_ease_account_id": f"SE-G-{secrets.token_hex(3).upper()}",
+               "full_name": email.split("@")[0].replace(".", " ").title(), "email": email,
+               "registered_date": now, "product_owned": "Ease Business", "package_name": "Free Account",
+               "source_app": "Ease Business", "auth_provider": "google", "created_at": now, "updated_at": now}
+        with conn:
+            conn.execute(f"INSERT INTO users ({', '.join(doc)}) VALUES ({', '.join('?' * len(doc))})",
+                         tuple(doc.values()))
+        try:
+            from mongo_db import get_mongo_db
+            db = get_mongo_db()
+            if db is not None:
+                db["users"].replace_one({"_id": uid}, {"_id": uid, **doc}, upsert=True)
+        except Exception as e:
+            print(f"[EaseBusiness] Could not copy new customer to MongoDB: {e}")
+        return doc
+    finally:
+        conn.close()
+
+
+def _paid_until(user_id: str) -> str:
+    """End of the latest verified Ease Business payment that is still running, or ''."""
+    if not user_id:
+        return ""
+    from database import get_db_connection
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""SELECT status, expiry_date FROM subscriptions WHERE user_id = ? AND package_id = ?
+                               AND payment_status = 'Verified'""", (user_id, PACKAGE_ID)).fetchall()
+    finally:
+        conn.close()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    best = ""
+    for r in rows:
+        end = str(r["expiry_date"] or "").replace("T", " ")[:19]
+        if r["status"] in ("Active", "Expiring Soon", "Lifetime") and (not end or end > now):
+            best = max(best, end or "9999-12-31")
+    return best
+
+
+def _plan(email: str) -> Dict[str, Any]:
+    from security import ADMIN_EMAILS
+    options = [{"months": m, "ugx": UGX.get(m), "usd": p,
+                "label": "1 month" if m == 1 else ("1 year" if m == 12 else f"{m} months")}
+               for m, p in _plan_prices()]
+    out = {"email": email, "options": options}
+    if email in ADMIN_EMAILS:
+        return {**out, "active": True, "status": "admin", "until": None}
+    paid = _paid_until(_smart_user(email).get("id", ""))
+    if paid:
+        return {**out, "active": True, "status": "paid", "until": None if paid.startswith("9999") else paid[:10]}
+    return {**out, "active": False, "status": "unpaid", "until": None}
+
+
+def _plan_prices():
+    import api_routes
+    return api_routes.PLAN_OPTIONS.get(PACKAGE_ID, [])
+
+
+@router.get("/plan")
+async def get_plan(request: Request):
+    """Whether this account may use Ease Business now (paid or admin), with the prices."""
+    return _plan(await _account_email(request))
+
+
+@router.post("/checkout")
+async def checkout(request: Request, payload: Dict[str, Any] = Body(...)):
+    """Starts a card checkout for 1, 6 or 12 months. Returns {checkout_url, reference, ...}."""
+    email = await _account_email(request)
+    user = _smart_user(email, create=True)
+    import api_routes
+    return await api_routes.card_checkout({"package_id": PACKAGE_ID, "months": payload.get("months")}, user=user)
 
 
 @router.get("/history")
