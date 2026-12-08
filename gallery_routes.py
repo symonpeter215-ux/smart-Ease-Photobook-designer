@@ -597,6 +597,7 @@ def _gallery_out(g: Dict[str, Any], request: Request, owner_view: bool) -> Dict[
         "theme": g.get("theme") if g.get("theme") in THEMES else "classic",
         **_expiry_info(g),
     }
+    out["comments"] = [_comment_out(c) for c in g.get("comments", [])]
     if owner_view:
         out["pin"] = g.get("pin", "")
         out["clientPhone"] = g.get("client_phone", "")
@@ -621,6 +622,21 @@ def _print_request_out(r: Dict[str, Any]) -> Dict[str, Any]:
                        "product": i.get("product", "print"), "size": i.get("size", "A4"),
                        "qty": int(i.get("qty", 1))} for i in r.get("items", [])],
             "totalQty": sum(int(i.get("qty", 1)) for i in r.get("items", []))}
+
+
+# ---------------------------------------------------------------------------
+# Edit notes: the client taps a photo and writes what to change ("remove the pole behind me").
+# The studio sees them per photo and in one list, with the file names for Ease Retouch Beta,
+# and marks each one done. The client sees the notes they wrote and when they are done.
+# ---------------------------------------------------------------------------
+MAX_COMMENTS_PER_GALLERY = 500
+MAX_COMMENT_CHARS = 500
+
+
+def _comment_out(c: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": c.get("id", ""), "photoId": c.get("photo_id", ""), "photoName": c.get("photo_name", ""),
+            "text": c.get("text", ""), "name": c.get("name", ""), "status": c.get("status", "new"),
+            "createdAt": c.get("created_at", ""), "doneAt": c.get("done_at", "")}
 
 
 def _clean_folders(value: Any) -> List[str]:
@@ -1308,6 +1324,16 @@ async def clear_notifications(user: Dict[str, Any] = Depends(require_user)):
     return {"success": True, "removed": len(events)}
 
 
+@router.delete("/notifications/{event_id}")
+async def delete_notification(event_id: str, user: Dict[str, Any] = Depends(require_user)):
+    """The photographer deletes one entry from their client-activity history (only their own)."""
+    e = _get(EVENTS, event_id)
+    if not e or e.get("owner_id") != user["id"]:
+        raise HTTPException(status_code=404, detail="That notification is already gone.")
+    _delete(EVENTS, event_id)
+    return {"success": True}
+
+
 @router.delete("/galleries/{gid}/photos/{photo_id}")
 async def delete_photo(gid: str, photo_id: str, user: Dict[str, Any] = Depends(require_user)):
     g = _owned_gallery(gid, user)
@@ -1525,6 +1551,78 @@ async def update_print_request(gid: str, rid: str, request: Request, payload: Di
     g["updated_at"] = _now()
     _put(GALLERIES, g)
     return {"success": True, "gallery": _gallery_out(g, request, owner_view=True)}
+
+
+def _client_gallery(gid: str, pin: Any, request: Request) -> Dict[str, Any]:
+    """The gallery a client may act on: exists, open, not expired or paused, and the PIN matches."""
+    g = _get(GALLERIES, gid)
+    if not g or g.get("is_portfolio"):
+        raise HTTPException(status_code=404, detail="Gallery not found.")
+    if g.get("is_locked"):
+        raise HTTPException(status_code=423, detail="This collection is locked by the studio.")
+    _refuse_if_expired(g)
+    _refuse_if_paused(g)
+    _check_pin(g, pin or "", request)
+    return g
+
+
+@router.post("/public/gallery/{gid}/comments")
+async def public_add_comment(gid: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    """The client writes an edit note on one photo."""
+    g = _client_gallery(gid, payload.get("pin"), request)
+    photo = next((p for p in g.get("photos", []) if p["id"] == str(payload.get("photoId") or "")), None)
+    if not photo:
+        raise HTTPException(status_code=404, detail="That photo is no longer in the gallery.")
+    text = _clean_text(payload.get("text"), MAX_COMMENT_CHARS)
+    if not text:
+        raise HTTPException(status_code=400, detail="Please write what you would like changed.")
+    comments = g.setdefault("comments", [])
+    if len(comments) >= MAX_COMMENTS_PER_GALLERY:
+        raise HTTPException(status_code=429, detail="This gallery has too many notes. Please contact the studio.")
+    c = {"id": secrets.token_urlsafe(6), "photo_id": photo["id"], "photo_name": photo.get("name", ""),
+         "text": text, "name": _clean_text(payload.get("name"), 60), "status": "new", "created_at": _now()}
+    comments.append(c)
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    _add_event(g, "comments", count=1, merge_minutes=120)
+    return {"success": True, "comment": _comment_out(c), "comments": [_comment_out(x) for x in comments]}
+
+
+@router.delete("/public/gallery/{gid}/comments/{cid}")
+async def public_delete_comment(gid: str, cid: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    """The client takes back a note the studio has not done yet."""
+    g = _client_gallery(gid, payload.get("pin"), request)
+    comments = g.get("comments", [])
+    c = next((x for x in comments if x.get("id") == cid), None)
+    if not c:
+        raise HTTPException(status_code=404, detail="That note is already gone.")
+    if c.get("status") == "done":
+        raise HTTPException(status_code=409, detail="The studio has already done this edit.")
+    g["comments"] = [x for x in comments if x.get("id") != cid]
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    return {"success": True, "comments": [_comment_out(x) for x in g["comments"]]}
+
+
+@router.patch("/galleries/{gid}/comments/{cid}")
+async def update_comment(gid: str, cid: str, request: Request, payload: Dict[str, Any] = Body(...),
+                         user: Dict[str, Any] = Depends(require_user)):
+    """The photographer marks an edit note done (or not done), or removes it."""
+    g = _owned_gallery(gid, user)
+    comments = g.get("comments", [])
+    c = next((x for x in comments if x.get("id") == cid), None)
+    if not c:
+        raise HTTPException(status_code=404, detail="That note is already gone.")
+    if payload.get("remove"):
+        g["comments"] = [x for x in comments if x.get("id") != cid]
+    elif payload.get("status") == "done":
+        c["status"], c["done_at"] = "done", _now()
+    else:
+        c["status"] = "new"
+        c.pop("done_at", None)
+    g["updated_at"] = _now()
+    _put(GALLERIES, g)
+    return {"success": True, "comments": [_comment_out(x) for x in g.get("comments", [])]}
 
 
 MAX_LINKS_PER_REQUEST = 50
