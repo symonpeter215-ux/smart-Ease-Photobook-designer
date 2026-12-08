@@ -1,7 +1,7 @@
 /* Smart Ease Admin — service worker.
    Keeps the console's own files available so the installed app opens quickly;
    all /api/ data always comes live from the server (never cached). */
-const CACHE = 'se-admin-v4';
+const CACHE = 'se-admin-v5';
 const SHELL = ['/static/index.html', '/static/app.js', '/static/styles.css', '/static/manifest.json',
                '/static/icons/admin-192.png', '/static/icons/admin-512.png'];
 

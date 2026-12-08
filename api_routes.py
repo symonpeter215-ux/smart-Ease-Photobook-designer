@@ -2615,8 +2615,13 @@ def _take_oauth_state(state: str) -> Optional[Dict[str, Any]]:
     return data
 
 
+# Addresses the admin console runs on. Google sign-in goes back to the one it started from, so the console
+# saved on a phone's home screen from either address gets the sign-in (never any other site).
+ADMIN_CONSOLE_ORIGINS = ("https://api.easecreativesuite.com", "https://smart-ease-photobook-designer.onrender.com")
+
+
 @router.get("/auth/google/admin-start")
-async def google_admin_start():
+async def google_admin_start(back: str = Query(default="")):
     """Sends the admin's browser to Google; Google returns to /auth/google/callback."""
     import base64, hashlib, secrets, time, urllib.parse
     from fastapi.responses import RedirectResponse
@@ -2624,7 +2629,9 @@ async def google_admin_start():
         raise HTTPException(status_code=503, detail="Google sign-in is not set up on the server yet.")
     verifier = secrets.token_urlsafe(48)
     state = secrets.token_urlsafe(16)
-    _save_oauth_state(state, {"verifier": verifier, "created": time.time()})
+    origin = back.strip().rstrip("/")
+    _save_oauth_state(state, {"verifier": verifier, "created": time.time(),
+                              "back": origin if origin in ADMIN_CONSOLE_ORIGINS else ""})
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     params = {
         "client_id": GOOGLE_CLIENT_ID, "redirect_uri": ADMIN_GOOGLE_REDIRECT, "response_type": "code",
@@ -2639,9 +2646,10 @@ async def google_admin_callback(code: str = Query(default=""), state: str = Quer
     """Finishes admin Google sign-in and hands the session token to the console (URL fragment)."""
     import urllib.parse
     from fastapi.responses import RedirectResponse
-    console = f"{PUBLIC_BASE_URL}/static/index.html"
-    fail = lambda msg: RedirectResponse(f"{console}#admin_error={urllib.parse.quote(msg)}")
     pending = _take_oauth_state(state)
+    back = (pending or {}).get("back") or ""
+    console = f"{back if back in ADMIN_CONSOLE_ORIGINS else PUBLIC_BASE_URL}/static/index.html"
+    fail = lambda msg: RedirectResponse(f"{console}#admin_error={urllib.parse.quote(msg)}")
     if pending and pending.get("purpose") == "gmail":
         return await _finish_gmail_connect(code, error, pending, console)
     if pending and pending.get("purpose") == "gallery":

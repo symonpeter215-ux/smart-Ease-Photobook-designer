@@ -1,7 +1,7 @@
 {
-  "name": "Smart Ease Admin",
-  "short_name": "SE Admin",
-  "description": "Smart Ease Subscription & Revenue Manager",
+  "name": "Ease Creative Suite Admin",
+  "short_name": "Ease Admin",
+  "description": "Ease Creative Suite admin console: customers, plans, payments and earnings",
   "id": "/static/index.html",
   "start_url": "/static/index.html",
   "scope": "/static/",
