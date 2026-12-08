@@ -40,7 +40,7 @@ class SmartEaseSubscriptionClient {
           full_name: fullName,
           smart_ease_account_id: accountId,
           email: email,
-          product_owned: this.productName === 'photobook' ? 'Smart Ease Photobook Designer' : 'Ease Select',
+          product_owned: this.productName === 'photobook' ? 'Ease Photobook Studio' : 'Ease Select',
           source_app: this.productName.toUpperCase()
         })
       });

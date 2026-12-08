@@ -48,7 +48,7 @@ def init_db():
                 full_name TEXT NOT NULL,
                 email TEXT,
                 registered_date TEXT NOT NULL,
-                product_owned TEXT NOT NULL, -- 'Smart Ease Photobook Designer', 'Ease Select', 'Both products', 'None'
+                product_owned TEXT NOT NULL, -- 'Ease Photobook Studio', 'Ease Select', 'Both products', 'None'
                 package_name TEXT,
                 source_app TEXT DEFAULT 'Photobook',
                 device_hostname TEXT,
@@ -150,7 +150,7 @@ def init_db():
                 user_id TEXT,
                 email TEXT NOT NULL,
                 full_name TEXT,
-                product TEXT NOT NULL DEFAULT 'Smart Ease Photobook Designer',
+                product TEXT NOT NULL DEFAULT 'Ease Photobook Studio',
                 device_hostname TEXT,
                 ip_address TEXT,
                 auth_method TEXT NOT NULL DEFAULT 'email',
@@ -184,6 +184,8 @@ def init_db():
     sync_mongo_to_sqlite(conn)
     # Remove the old demo customers (and anything attached to them) everywhere
     purge_demo_data(conn)
+    # The app is now called "Ease Photobook Studio": rename the old names in stored records too
+    rename_photobook_texts(conn)
     # Make sure the packages currently on sale exist with current prices
     ensure_current_packages(conn)
     # Auto-recalculate subscription statuses
@@ -196,9 +198,9 @@ def init_db():
 # (Photobook + Ease Select, old bundle) or 'all' (every Ease Creative Suite app).
 CURRENT_PACKAGES = [
     ("pkg_all_in_one", "All-in-One (Photobook + Ease Select + Ease Retouch Beta)", 9.13, "all",
-     "One subscription for Smart Ease Photobook Studio, Ease Select and Ease Retouch Beta."),
-    ("pkg_photobook", "Smart Ease Photobook Studio", 3.49, "photobook",
-     "Subscription for Smart Ease Photobook Studio."),
+     "One subscription for Ease Photobook Studio, Ease Select and Ease Retouch Beta."),
+    ("pkg_photobook", "Ease Photobook Studio", 3.49, "photobook",
+     "Subscription for Ease Photobook Studio."),
     ("pkg_ease_select", "Ease Select", 2.28, "ease_select",
      "Subscription for Ease Select."),
     ("pkg_retouch_academy", "Ease Retouch Beta", 6.85, "retouch_academy",
@@ -208,7 +210,7 @@ CURRENT_PACKAGES = [
     ("pkg_ease_sync", "Ease Sync", 6.00, "ease_sync",
      "Subscription for Ease Sync: multi-camera audio sync and automatic video editing."),
     ("pkg_pass_24h", "24-Hour Complete Suite Pass", 18.56, "suite_pass",
-     "24-hour full commercial access across Smart Ease Photobook Studio, Ease Select, Ease Retouch Beta and Ease Sync."),
+     "24-hour full commercial access across Ease Photobook Studio, Ease Select, Ease Retouch Beta and Ease Sync."),
     # Ease Gallery storage plans (limits are applied in gallery_routes.py; prices for checkout too).
     ("pkg_gallery_basic", "Ease Gallery Basic (10 GB)", 6.00, "ease_gallery",
      "Ease Gallery Basic: 10 GB of client gallery storage, unlimited galleries."),
@@ -248,20 +250,20 @@ def seed_initial_packages(conn: sqlite3.Connection):
         packages = [
             (
                 "pkg_photobook",
-                "Smart Ease Photobook Designer",
+                "Ease Photobook Studio",
                 2.45,
                 "USD",
                 "recurring",
                 "monthly",
                 "photobook",
-                "Single product monthly subscription for Smart Ease Photobook Designer.",
+                "Single product monthly subscription for Ease Photobook Studio.",
                 1,
                 now,
                 now
             ),
             (
                 "pkg_bundle",
-                "Smart Ease Photobook Designer + Ease Select",
+                "Ease Photobook Studio + Ease Select",
                 3.00,
                 "USD",
                 "recurring",
@@ -328,6 +330,38 @@ def _purge_user_ids(conn: sqlite3.Connection) -> List[str]:
     except Exception as e:
         print(f"[DemoPurge] MongoDB lookup error: {e}")
     return sorted(ids)
+
+
+# Old names of the Photobook app, as stored in earlier records -> its current name.
+OLD_PHOTOBOOK_NAMES = ("Smart Ease Photobook Designer", "Smart Ease Photobook Studio")
+NEW_PHOTOBOOK_NAME = "Ease Photobook Studio"
+_RENAME_COLUMNS = {
+    "users": ("product_owned", "package_name"),
+    "subscriptions": ("product_or_package",),
+    "transactions": ("product_or_package",),
+    "packages": ("name", "description"),
+    "user_logins": ("product",),
+    "user_presence_logs": ("source_app",),
+}
+
+
+def rename_photobook_texts(conn: sqlite3.Connection):
+    """Replaces the app's old names in stored text (plan names on payments, logins, owned product).
+    Runs at every start-up and does nothing once no old name is left. Ids and codes are not touched;
+    the start-up sync then copies the renamed rows to MongoDB."""
+    changed = 0
+    with conn:
+        for table, columns in _RENAME_COLUMNS.items():
+            for col in columns:
+                for old in OLD_PHOTOBOOK_NAMES:
+                    try:
+                        cur = conn.execute(f"UPDATE {table} SET {col} = REPLACE({col}, ?, ?) WHERE {col} LIKE ?",
+                                           (old, NEW_PHOTOBOOK_NAME, f"%{old}%"))
+                        changed += cur.rowcount or 0
+                    except sqlite3.OperationalError:
+                        pass  # table or column not created yet
+    if changed:
+        print(f"[Rename] Updated {changed} stored values to '{NEW_PHOTOBOOK_NAME}'.")
 
 
 def purge_demo_data(conn: sqlite3.Connection):
@@ -429,15 +463,15 @@ def seed_initial_data(conn: sqlite3.Connection):
             "full_name": "Sarah Jenkins",
             "email": "sarah.jenkins@lumina-weddings.com",
             "registered_date": (now - timedelta(days=25)).strftime("%Y-%m-%d %H:%M:%S"),
-            "product_owned": "Smart Ease Photobook Designer",
-            "package_name": "Smart Ease Photobook Designer",
+            "product_owned": "Ease Photobook Studio",
+            "package_name": "Ease Photobook Studio",
             "source_app": "Photobook",
             "device_hostname": "MACBOOK-PRO-SJ",
             "notes": "Active monthly subscriber.",
             "sub": {
                 "id": "SUB-20002",
                 "package_id": "pkg_photobook",
-                "product_or_package": "Smart Ease Photobook Designer",
+                "product_or_package": "Ease Photobook Studio",
                 "start_date": (now - timedelta(days=25)).strftime("%Y-%m-%d %H:%M:%S"),
                 "expiry_date": (now + timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S"), # Expiring soon
                 "billing_interval": "monthly",
@@ -452,7 +486,7 @@ def seed_initial_data(conn: sqlite3.Connection):
                 "id": "TXN-30002",
                 "transaction_date": (now - timedelta(days=25)).strftime("%Y-%m-%d %H:%M:%S"),
                 "package_id": "pkg_photobook",
-                "product_or_package": "Smart Ease Photobook Designer",
+                "product_or_package": "Ease Photobook Studio",
                 "amount": 2.45,
                 "refund_amount": 0.0,
                 "fee_amount": 0.20,
@@ -508,14 +542,14 @@ def seed_initial_data(conn: sqlite3.Connection):
             "email": "mchen@aperturephoto.io",
             "registered_date": (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
             "product_owned": "Both products",
-            "package_name": "Smart Ease Photobook Designer + Ease Select",
+            "package_name": "Ease Photobook Studio + Ease Select",
             "source_app": "Photobook",
             "device_hostname": "CHEN-DESKTOP",
             "notes": "Signed up today with dual bundle.",
             "sub": {
                 "id": "SUB-20004",
                 "package_id": "pkg_bundle",
-                "product_or_package": "Smart Ease Photobook Designer + Ease Select",
+                "product_or_package": "Ease Photobook Studio + Ease Select",
                 "start_date": (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
                 "expiry_date": (now + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"), # Active
                 "billing_interval": "monthly",
@@ -530,7 +564,7 @@ def seed_initial_data(conn: sqlite3.Connection):
                 "id": "TXN-30004",
                 "transaction_date": (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
                 "package_id": "pkg_bundle",
-                "product_or_package": "Smart Ease Photobook Designer + Ease Select",
+                "product_or_package": "Ease Photobook Studio + Ease Select",
                 "amount": 3.00,
                 "refund_amount": 0.0,
                 "fee_amount": 0.25,
@@ -560,15 +594,15 @@ def seed_initial_data(conn: sqlite3.Connection):
             "full_name": "Marcus Vance",
             "email": "vance@cinematicmoments.co",
             "registered_date": (now - timedelta(days=6)).strftime("%Y-%m-%d %H:%M:%S"),
-            "product_owned": "Smart Ease Photobook Designer",
-            "package_name": "Smart Ease Photobook Designer",
+            "product_owned": "Ease Photobook Studio",
+            "package_name": "Ease Photobook Studio",
             "source_app": "Photobook",
             "device_hostname": "VANCE-STUDIO",
             "notes": "Monthly subscriber with active status.",
             "sub": {
                 "id": "SUB-20005",
                 "package_id": "pkg_photobook",
-                "product_or_package": "Smart Ease Photobook Designer",
+                "product_or_package": "Ease Photobook Studio",
                 "start_date": (now - timedelta(days=6)).strftime("%Y-%m-%d %H:%M:%S"),
                 "expiry_date": (now + timedelta(days=24)).strftime("%Y-%m-%d %H:%M:%S"), # Active
                 "billing_interval": "monthly",
@@ -583,7 +617,7 @@ def seed_initial_data(conn: sqlite3.Connection):
                 "id": "TXN-30005",
                 "transaction_date": (now - timedelta(days=6)).strftime("%Y-%m-%d %H:%M:%S"),
                 "package_id": "pkg_photobook",
-                "product_or_package": "Smart Ease Photobook Designer",
+                "product_or_package": "Ease Photobook Studio",
                 "amount": 2.45,
                 "refund_amount": 0.0,
                 "fee_amount": 0.20,
@@ -834,12 +868,12 @@ def migrate_presence_columns(conn: sqlite3.Connection):
     if cursor.fetchone()["cnt"] == 0:
         now_dt = datetime.now(timezone.utc)
         defaults = [
-            ("a6c0fee1d5422ef8", "online", (now_dt - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"), "Smart Ease Photobook Designer", None),
+            ("a6c0fee1d5422ef8", "online", (now_dt - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Photobook Studio", None),
             ("SE-33829", "online", (now_dt - timedelta(minutes=4)).strftime("%Y-%m-%d %H:%M:%S"), "Photobook + Ease Select", None),
             ("SE-67129", "online", (now_dt - timedelta(minutes=7)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Select", None),
             ("SE-54210", "offline_mode", (now_dt - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Select", (now_dt + timedelta(days=27)).strftime("%Y-%m-%d %H:%M:%S")),
-            ("SE-77401", "offline_mode", (now_dt - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"), "Smart Ease Photobook Designer", (now_dt + timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")),
-            ("SE-91823", "online", (now_dt - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S"), "Smart Ease Photobook Designer", None),
+            ("SE-77401", "offline_mode", (now_dt - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Photobook Studio", (now_dt + timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")),
+            ("SE-91823", "online", (now_dt - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Photobook Studio", None),
             ("SE-44012", "online", (now_dt - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S"), "Ease Select", None),
             ("SE-88219", "online", (now_dt - timedelta(days=12)).strftime("%Y-%m-%d %H:%M:%S"), "Photobook", None),
             ("SE-11204", "online", None, "Photobook", None),
@@ -917,7 +951,7 @@ def record_presence_heartbeat(
             conn.close()
         return {"status": "user_not_found", "recorded": False}
 
-    prod_label = "Smart Ease Photobook Designer" if "photobook" in product.lower() else ("Ease Select" if "select" in product.lower() else product)
+    prod_label = "Ease Photobook Studio" if "photobook" in product.lower() else ("Ease Select" if "select" in product.lower() else product)
     actual_mode = mode if mode in ("online", "offline_mode") else (user["connection_mode"] or "online")
 
     with conn:
@@ -1076,7 +1110,7 @@ def ensure_user_logins_table(conn: sqlite3.Connection):
                 user_id TEXT,
                 email TEXT NOT NULL,
                 full_name TEXT,
-                product TEXT NOT NULL DEFAULT 'Smart Ease Photobook Designer',
+                product TEXT NOT NULL DEFAULT 'Ease Photobook Studio',
                 device_hostname TEXT,
                 ip_address TEXT,
                 auth_method TEXT NOT NULL DEFAULT 'email',
@@ -1095,7 +1129,7 @@ def ensure_user_logins_table(conn: sqlite3.Connection):
 def record_user_login(
     email: str,
     full_name: Optional[str] = None,
-    product: str = "Smart Ease Photobook Designer",
+    product: str = "Ease Photobook Studio",
     device_hostname: Optional[str] = None,
     auth_method: str = "email",
     ip_address: Optional[str] = None,

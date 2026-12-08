@@ -553,7 +553,7 @@ async def get_users(
             u["app_access_label"] = "Photobook (Independent Sub)"
             u["app_access_category"] = "independent"
             u["app_access_badge"] = "badge-blue"
-            u["product_owned"] = "Smart Ease Photobook Designer"
+            u["product_owned"] = "Ease Photobook Studio"
         elif has_ind_es:
             u["app_access_code"] = "independent_ease_select"
             u["app_access_label"] = "Ease Select (Independent Sub)"
@@ -873,7 +873,7 @@ async def create_user(payload: Dict[str, Any] = Body(...)):
             full_name,
             email,
             now_str,
-            payload.get("product_owned", "Smart Ease Photobook Designer"),
+            payload.get("product_owned", "Ease Photobook Studio"),
             payload.get("package_name", "Free / Trial"),
             payload.get("source_app", "Manual"),
             payload.get("notes", ""),
@@ -2348,7 +2348,7 @@ async def register_auth_user(payload: Dict[str, Any] = Body(...)):
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user_id, smart_ease_account_id, full_name, email, now_iso,
-            "Smart Ease Photobook Designer", "Free Account", source_app,
+            "Ease Photobook Studio", "Free Account", source_app,
             pwhash, salt, "email", now_iso, now_iso
         ))
 
@@ -2363,7 +2363,7 @@ async def register_auth_user(payload: Dict[str, Any] = Body(...)):
                 "full_name": full_name,
                 "email": email,
                 "registered_date": now_iso,
-                "product_owned": "Smart Ease Photobook Designer",
+                "product_owned": "Ease Photobook Studio",
                 "package_name": sub_info["packageName"],
                 "source_app": source_app,
                 "password_hash": pwhash,
@@ -2518,7 +2518,7 @@ async def login_auth_user(request: Request, payload: Dict[str, Any] = Body(...))
         from email_service import dispatch_login_security_email
         fn_val = user_record.get("full_name") or user_record.get("name") or email.split("@")[0].capitalize()
         dev_val = payload.get("deviceHostname") or payload.get("device_hostname") or "Desktop"
-        prod_val = payload.get("product") or "Smart Ease Photobook Designer"
+        prod_val = payload.get("product") or "Ease Photobook Studio"
         l_rec = record_user_login(
             email=email,
             full_name=fn_val,
@@ -3063,7 +3063,7 @@ async def google_auth_user(payload: Dict[str, Any] = Body(...)):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 user_id, smart_ease_account_id, name, email, now_iso,
-                "Smart Ease Photobook Designer", "Free Account", source_app,
+                "Ease Photobook Studio", "Free Account", source_app,
                 "google", google_id, avatar_url, now_iso, now_iso
             ))
 
@@ -3076,7 +3076,7 @@ async def google_auth_user(payload: Dict[str, Any] = Body(...)):
                     "full_name": name,
                     "email": email,
                     "registered_date": now_iso,
-                    "product_owned": "Smart Ease Photobook Designer",
+                    "product_owned": "Ease Photobook Studio",
                     "package_name": "Free Account",
                     "source_app": source_app,
                     "auth_provider": "google",
@@ -3104,7 +3104,7 @@ async def google_auth_user(payload: Dict[str, Any] = Body(...)):
         from database import record_user_login
         from email_service import dispatch_login_security_email
         dev_val = payload.get("deviceHostname") or payload.get("device_hostname") or "Desktop"
-        prod_val = source_app or "Smart Ease Photobook Designer"
+        prod_val = source_app or "Ease Photobook Studio"
         l_rec = record_user_login(
             email=email,
             full_name=name,
@@ -3339,7 +3339,7 @@ async def api_record_login(payload: Dict[str, Any] = Body(...), user: Dict[str, 
         # Only the signed-in account's own email, so this can't be used to send alerts to strangers.
         email = (user.get("email") or "").strip().lower()
         full_name = user.get("full_name") or payload.get("fullName") or payload.get("name")
-        product = payload.get("product") or payload.get("sourceApp") or "Smart Ease Photobook Designer"
+        product = payload.get("product") or payload.get("sourceApp") or "Ease Photobook Studio"
         device = payload.get("deviceHostname") or payload.get("device_hostname") or "Desktop PC"
         auth_method = payload.get("authMethod") or payload.get("auth_method") or "email"
         ip = payload.get("ipAddress") or payload.get("ip_address") or "127.0.0.1"

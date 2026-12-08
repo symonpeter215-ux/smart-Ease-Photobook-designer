@@ -4,7 +4,7 @@ This guide explains how your existing applications connect to the **Smart Ease S
 
 ## Overview
 - **Subscription Manager Address:** `http://127.0.0.1:8100`
-- **Smart Ease Photobook Designer:** `http://127.0.0.1:8765` (`D:\Antigravity\photobook\version zero\photobook-smartalbums`)
+- **Ease Photobook Studio:** `http://127.0.0.1:8765` (`D:\Antigravity\photobook\version zero\photobook-smartalbums`)
 - **Ease Select:** `http://127.0.0.1:8098` (`D:\Antigravity\PixSelect`)
 
 ---

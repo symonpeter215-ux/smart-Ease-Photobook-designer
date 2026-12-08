@@ -82,8 +82,8 @@ def run_tests():
     pkgs = resp.json()
     assert len(pkgs) == 4
     pkg_map = {p["name"]: p for p in pkgs}
-    assert "Smart Ease Photobook Designer" in pkg_map
-    assert "Smart Ease Photobook Designer + Ease Select" in pkg_map
+    assert "Ease Photobook Studio" in pkg_map
+    assert "Ease Photobook Studio + Ease Select" in pkg_map
     assert "Ease Select" in pkg_map
     assert "Lifetime Pro" in pkg_map
     assert pkg_map["Lifetime Pro"]["price"] == 200.00
@@ -91,7 +91,7 @@ def run_tests():
     print(f"[PASS] 5a. All 4 initial packages verified (with customer counts and lifetime distinction)")
 
     # Test package price update
-    resp_edit = client.put("/api/v1/packages/pkg_photobook", json={"price": 2.45, "name": "Smart Ease Photobook Designer", "description": "Updated pricing"})
+    resp_edit = client.put("/api/v1/packages/pkg_photobook", json={"price": 2.45, "name": "Ease Photobook Studio", "description": "Updated pricing"})
     assert resp_edit.status_code == 200
     print("[PASS] 5b. Package price configuration by admin verified")
 

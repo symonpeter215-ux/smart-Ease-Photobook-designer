@@ -1,6 +1,6 @@
 """
 Smart Ease Subscription Manager - Local Application & Render Cloud Sync Engine
-Scans and monitors local installations of Smart Ease Photobook Designer and Ease Select,
+Scans and monitors local installations of Ease Photobook Studio and Ease Select,
 as well as the live Render Production Cloud Server & MongoDB Atlas database.
 """
 
@@ -151,7 +151,7 @@ def get_connected_apps_status() -> Dict[str, Any]:
             "telemetry": render_telemetry
         },
         "photobook": {
-            "name": "Smart Ease Photobook Designer",
+            "name": "Ease Photobook Studio",
             "installed": os.path.isdir(PHOTOBOOK_DIR),
             "directory": PHOTOBOOK_DIR,
             "port": 8765,
@@ -277,7 +277,7 @@ def sync_local_app_identities(conn) -> Dict[str, Any]:
             with open(photobook_identity_path, "r", encoding="utf-8") as f:
                 ident = json.load(f)
             user_id_raw = ident.get("userId")
-            user_name = ident.get("userName") or "Smart Ease Photobook User"
+            user_name = ident.get("userName") or "Ease Photobook Studio User"
             email = ident.get("email") or ""
             hostname = ident.get("deviceHostname") or socket.gethostname()
             reg_date = ident.get("firstSeen") or now
@@ -293,7 +293,7 @@ def sync_local_app_identities(conn) -> Dict[str, Any]:
                             id, smart_ease_account_id, full_name, email, registered_date,
                             product_owned, package_name, source_app, device_hostname, notes,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, 'Smart Ease Photobook Designer', 'Free / Trial', 'Photobook', ?, 'Auto-imported from local Photobook app data', ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, 'Ease Photobook Studio', 'Free / Trial', 'Photobook', ?, 'Auto-imported from local Photobook app data', ?, ?)
                     """, (new_uid, user_id_raw, user_name, email, reg_date, hostname, now, now))
                     synced_records += 1
                     details.append(f"Imported Photobook user {user_name} ({user_id_raw})")

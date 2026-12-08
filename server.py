@@ -29,7 +29,7 @@ init_db()
 
 app = FastAPI(
     title="Smart Ease Subscription & Revenue Manager",
-    description="Administrative system for Smart Ease Photobook Designer & Ease Select",
+    description="Administrative system for Ease Photobook Studio & Ease Select",
     version="1.0.1-login-alerts"
 )
 

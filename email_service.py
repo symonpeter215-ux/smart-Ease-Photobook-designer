@@ -181,7 +181,7 @@ def send_password_reset_code(email: str, full_name: str, code: str) -> bool:
 def dispatch_login_security_email(
     email: str,
     full_name: str,
-    product: str = "Smart Ease Photobook Designer",
+    product: str = "Ease Photobook Studio",
     device_hostname: str = "Desktop Computer",
     auth_method: str = "Email & Password",
     login_time: Optional[str] = None

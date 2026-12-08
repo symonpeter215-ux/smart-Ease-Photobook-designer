@@ -1,6 +1,6 @@
 """
 Smart Ease Subscription Client - Python SDK
-Used by Smart Ease Photobook Designer and Ease Select to communicate with
+Used by Ease Photobook Studio and Ease Select to communicate with
 the local Smart Ease Subscription & Revenue Manager (port 8100).
 
 Includes automatic offline fallback so client applications never stall
@@ -121,7 +121,7 @@ class SmartEaseSubscriptionClient:
             "full_name": full_name,
             "smart_ease_account_id": account_id,
             "email": email,
-            "product_owned": "Smart Ease Photobook Designer" if self.product_name == "photobook" else "Ease Select",
+            "product_owned": "Ease Photobook Studio" if self.product_name == "photobook" else "Ease Select",
             "source_app": self.product_name.capitalize(),
             "notes": notes
         }
@@ -178,7 +178,7 @@ class SmartEaseSubscriptionClient:
             "fullName": full_name or "",
             "authMethod": auth_method,
             "deviceHostname": socket.gethostname(),
-            "sourceApp": "Smart Ease Photobook Designer" if self.product_name == "photobook" else "Ease Select"
+            "sourceApp": "Ease Photobook Studio" if self.product_name == "photobook" else "Ease Select"
         }
         for target_url in self._get_target_urls():
             try:

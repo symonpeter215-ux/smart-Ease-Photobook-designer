@@ -1,6 +1,6 @@
 # Ease Subscription Manager
 
-A dedicated, administrative subscription management and monitoring application for the owner of **Smart Ease Photobook Designer** & **Ease Select**.
+A dedicated, administrative subscription management and monitoring application for the owner of **Ease Photobook Studio** & **Ease Select**.
 
 > [!NOTE]
 > This application is strictly the **Subscription Management Console** for the product owner/administrator (monitoring registered users, active subscriptions, online/offline presence, license leases, packages, and recorded revenue). It is **NOT** the customer-facing payment website (which is maintained separately in `ease creative suite payments`).
@@ -11,11 +11,11 @@ A dedicated, administrative subscription management and monitoring application f
 
 - **Executive KPI Dashboard**: Real-time calculation of Active Users, Subscriptions, Expiring Soon, Expired, Today's Gross Earnings, Monthly Revenue, and Lifetime Pro Users.
 - **Dynamic Revenue Analytics**: Interactive monthly revenue chart with day-by-day earnings breakdown and verified transaction ledger.
-- **Client License Verification API**: REST endpoints for desktop client applications (`Smart Ease Photobook Designer` & `Ease Select`) to verify license status, validate machine identity, and handle auto-renewal.
+- **Client License Verification API**: REST endpoints for desktop client applications (`Ease Photobook Studio` & `Ease Select`) to verify license status, validate machine identity, and handle auto-renewal.
 - **Multi-Product Package Management**:
-  1. *Smart Ease Photobook Designer* ($2.45/mo recurring)
+  1. *Ease Photobook Studio* ($2.45/mo recurring)
   2. *Ease Select* ($2.45/mo recurring)
-  3. *Smart Ease Photobook Designer + Ease Select Bundle* ($3.00/mo recurring)
+  3. *Ease Photobook Studio + Ease Select Bundle* ($3.00/mo recurring)
   4. *Smart Ease Lifetime Pro Package* (One-time purchase)
 - **Payment Gateway Webhook Integrations**:
   - Stripe Checkout & Webhooks (`/api/v1/payments/stripe/webhook`)
