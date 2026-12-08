@@ -19,10 +19,12 @@ Storage allowances come from the photographer's plan (GALLERY_PLANS below).
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -232,6 +234,87 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# ---------------------------------------------------------------------------
+# Google sign-in for the app saved on an iPhone home screen. Google's sign-in window can't send its answer
+# back into a home-screen app, so the app starts a "hand-over" here and opens google-signin.html in the
+# phone's browser window; that page signs in with Google and hands the result to the server, and the app
+# collects it (with a secret only the app has). To stop someone sending another person a sign-in link and
+# collecting their account, the page asks which of three numbers the app is showing.
+# ---------------------------------------------------------------------------
+HANDOFFS = "ease_gallery_google_handoffs"
+HANDOFF_SECS = 10 * 60
+
+
+def _handoff(hid: str) -> Dict[str, Any]:
+    h = _get(HANDOFFS, hid) if hid else None
+    if not h or _iso_age_secs(h.get("created_at", "")) > HANDOFF_SECS:
+        raise HTTPException(status_code=410, detail="This sign-in has expired. Go back to Ease Gallery and tap Continue with Google again.")
+    return h
+
+
+@router.post("/google-handoff")
+async def start_google_handoff():
+    code = 10 + secrets.randbelow(90)
+    others = set()
+    while len(others) < 2:
+        n = 10 + secrets.randbelow(90)
+        if n != code:
+            others.add(n)
+    choices = [code, *others]
+    for i in range(len(choices) - 1, 0, -1):   # shuffle
+        j = secrets.randbelow(i + 1)
+        choices[i], choices[j] = choices[j], choices[i]
+    secret = secrets.token_urlsafe(24)
+    h = {"_id": secrets.token_urlsafe(16), "secret_hash": hashlib.sha256(secret.encode()).hexdigest(),
+         "code": code, "choices": choices, "status": "waiting", "created_at": _now()}
+    _put(HANDOFFS, h)
+    return {"success": True, "id": h["_id"], "secret": secret, "code": code, "expiresIn": HANDOFF_SECS}
+
+
+@router.get("/google-handoff/{hid}")
+async def google_handoff_choices(hid: str):
+    h = _handoff(hid)
+    if h["status"] != "waiting":
+        raise HTTPException(status_code=410, detail="This sign-in link was already used. Go back to Ease Gallery.")
+    return {"success": True, "choices": h["choices"]}
+
+
+@router.post("/google-handoff/{hid}/complete")
+async def complete_google_handoff(hid: str, payload: Dict[str, Any] = Body(...)):
+    h = _handoff(hid)
+    if h["status"] != "waiting":
+        raise HTTPException(status_code=410, detail="This sign-in link was already used. Go back to Ease Gallery.")
+    if int(payload.get("choice") or 0) != h["code"]:
+        h["status"] = "refused"   # one try only, so the number can't be guessed
+        _put(HANDOFFS, h)
+        raise HTTPException(status_code=403, detail="That number is not the one Ease Gallery showed. "
+                                                    "Go back to Ease Gallery and tap Continue with Google again.")
+    from api_routes import google_auth_user   # here, not at the top: api_routes imports a lot
+    out = await google_auth_user({"idToken": str(payload.get("idToken") or ""), "sourceApp": "Ease Gallery",
+                                  "deviceHostname": "WebPortal"})
+    if not (isinstance(out, dict) and out.get("success") and out.get("token")):
+        raise HTTPException(status_code=401, detail=(isinstance(out, dict) and out.get("error")) or "Google sign-in failed.")
+    h = _get(HANDOFFS, hid) or h
+    h.update({"status": "done", "token": out["token"], "user": out.get("user"), "license": out.get("license")})
+    _put(HANDOFFS, h)
+    return {"success": True, "email": (out.get("user") or {}).get("email", "")}
+
+
+@router.post("/google-handoff/{hid}/claim")
+async def claim_google_handoff(hid: str, payload: Dict[str, Any] = Body(...)):
+    """The app collects the sign-in (only with its secret); answered once, then forgotten."""
+    h = _handoff(hid)
+    if not secrets.compare_digest(hashlib.sha256(str(payload.get("secret") or "").encode()).hexdigest(), h["secret_hash"]):
+        raise HTTPException(status_code=403, detail="Not allowed.")
+    if h["status"] == "refused":
+        _delete(HANDOFFS, hid)
+        return {"success": True, "refused": True}
+    if h["status"] != "done":
+        return {"success": True, "waiting": True}
+    _delete(HANDOFFS, hid)
+    return {"success": True, "token": h["token"], "user": h.get("user"), "license": h.get("license")}
+
+
 @router.get("/google-web-config")
 async def google_web_config():
     """Google's web sign-in button needs the *Web application* client (the one with authorized JavaScript
@@ -389,6 +472,13 @@ async def _stream_to_storage(path: str, request: Request, content_type: str, max
             except _TooLarge:
                 os.remove(full)
                 raise HTTPException(status_code=413, detail=f"This file is larger than {max_bytes // (1024 * 1024)} MB.")
+            except Exception:
+                # The upload was stopped or the connection dropped: never keep half a file.
+                try:
+                    os.remove(full)
+                except OSError:
+                    pass
+                raise
     if size == 0:
         await _remove_files([path])
         raise HTTPException(status_code=400, detail="The photo file is empty.")
@@ -528,6 +618,8 @@ def _photo_out(p: Dict[str, Any], request: Request, g: Optional[Dict[str, Any]] 
     out = {"id": p["id"], "name": p.get("name", ""), "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
            "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", ""), "kind": kind,
            "type": p.get("type", "")}
+    if owner_view or g is None:
+        out["origSize"] = p.get("orig_size") or p.get("size", 0)
     if owner_view or g is None:
         out.update({"url": f("path"), "thumbUrl": f("thumb_path"), "previewUrl": f("preview_path"),
                     "wmThumbUrl": f("wmthumb_path"), "wmPreviewUrl": f("wmpreview_path")})
@@ -873,43 +965,54 @@ async def delete_gallery(gid: str, user: Dict[str, Any] = Depends(require_user))
     return {"success": True}
 
 
-@router.post("/galleries/{gid}/photos")
-async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "", preview: int = 0,
-                       user: Dict[str, Any] = Depends(require_user)):
-    """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders.
-    preview=1: the app sent a screen-size copy (fast upload), so the same file is also the viewer copy
-    and no separate 'preview' needs uploading."""
-    g = _owned_gallery(gid, user)
-    plan = _require_paid_plan(user)
-    _require_file_storage()
-    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower() or "application/octet-stream"
-    kind = _file_kind(content_type, name)
+def _check_room(g: Dict[str, Any], user: Dict[str, Any], plan: Dict[str, Any], adding_bytes: int):
+    """Refuses an upload when the gallery is full or the plan's storage would run out."""
     if len(g.get("photos", [])) >= plan["maxPhotos"]:
         raise HTTPException(status_code=402 if plan["id"] == "free" else 400, detail=(
             f"Your free trial allows {plan['maxPhotos']} photos per gallery." + _upgrade_hint()
             if plan["id"] == "free" else f"This gallery already has {plan['maxPhotos']} photos."))
-    declared = int(request.headers.get("content-length") or 0)
     used = sum(_photo_bytes(p) for x in _by_owner(GALLERIES, user["id"]) for p in x.get("photos", []))
-    if used + declared > plan["maxBytes"]:
+    if used + adding_bytes > plan["maxBytes"]:
         gb = plan["maxBytes"] / GB
         raise HTTPException(status_code=402, detail=f"Your Ease Gallery storage ({gb:g} GB, {plan['name']}) is full. "
                                                     f"Delete old galleries to make room" +
                                                     (", or upgrade to Pro ($12/month, 40 GB)." if plan["id"] != "pro" else "."))
 
-    photo_id = secrets.token_urlsafe(6)
+
+def _store_type_for(kind: str, content_type: str, name: str):
+    """(extension, stored Content-Type, size limit) for an uploaded file."""
     if kind == "image":
-        ext, store_type, limit = ALLOWED_TYPES[content_type], content_type, MAX_PHOTO_BYTES
-    else:
-        ext = _stored_ext(name)
-        # Media keeps its type so it plays in the browser; everything else is a plain download.
-        store_type = content_type if kind in ("video", "audio", "pdf") and ext != ".bin" else "application/octet-stream"
-        limit = MAX_FILE_BYTES
+        return ALLOWED_TYPES[content_type], content_type, MAX_PHOTO_BYTES
+    ext = _stored_ext(name)
+    # Media keeps its type so it plays in the browser; everything else is a plain download.
+    store_type = content_type if kind in ("video", "audio", "pdf") and ext != ".bin" else "application/octet-stream"
+    return ext, store_type, MAX_FILE_BYTES
+
+
+@router.post("/galleries/{gid}/photos")
+async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "", preview: int = 0,
+                       osize: int = 0, user: Dict[str, Any] = Depends(require_user)):
+    """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders.
+    preview=1: the app sent a screen-size copy (fast upload), so the same file is also the viewer copy
+    and no separate 'preview' needs uploading. osize = the size of the file on the photographer's device
+    (before any fast copy), so the app can recognise files that are already in the gallery."""
+    g = _owned_gallery(gid, user)
+    plan = _require_paid_plan(user)
+    _require_file_storage()
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower() or "application/octet-stream"
+    kind = _file_kind(content_type, name)
+    _check_room(g, user, plan, int(request.headers.get("content-length") or 0))
+
+    photo_id = secrets.token_urlsafe(6)
+    ext, store_type, limit = _store_type_for(kind, content_type, name)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ext}"
     size = await _stream_to_storage(path, request, store_type, limit)
 
-    clean_name = re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"{kind}{ext}"
+    clean_name = _clean_file_name(name, kind, ext)
     photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": store_type, "kind": kind,
              "added_at": _now()}
+    if osize > 0:
+        photo["orig_size"] = osize
     if preview and kind == "image" and content_type in ("image/jpeg", "image/webp"):
         photo["preview_path"] = path
     # Re-read so two uploads finishing together don't overwrite each other's entry.
@@ -920,6 +1023,272 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
     g["updated_at"] = _now()
     _put(GALLERIES, g)
     return {"success": True, "photo": _photo_out(photo, request)}
+
+
+def _clean_file_name(name: str, kind: str, ext: str) -> str:
+    return re.sub(r"[\\/:*?\"<>|\r\n]+", "_", name or "")[:120] or f"{kind}{ext}"
+
+
+# ---------------------------------------------------------------------------
+# Large files (videos, big documents) go up in pieces, several at a time. A stopped upload or a dropped
+# connection continues from the pieces already saved instead of starting again, and the same file picked
+# again (same name, size and date on the device) continues the same upload instead of adding a copy.
+# Bunny can't append to a file, so each piece is stored on its own; when all have arrived the server
+# joins them into one file in the background (the app checks back every few seconds), then removes them.
+# ---------------------------------------------------------------------------
+UPLOADS = "ease_gallery_uploads"
+CHUNK_BYTES = 8 * 1024 * 1024
+UPLOAD_KEEP_DAYS = 7                 # unfinished uploads (and their pieces) are removed after a week
+ASSEMBLE_STALE_SECS = 20 * 60        # a join that never finished (server restarted) is started again
+_JOIN_TASKS: Dict[str, asyncio.Task] = {}
+
+
+def _parts_dir(uid: str) -> str:
+    return f"{FILES_PREFIX}/_parts/{uid}"
+
+
+def _part_path(uid: str, n: int) -> str:
+    return f"{_parts_dir(uid)}/{n:05d}"
+
+
+def _chunk_total(s: Dict[str, Any]) -> int:
+    return max(1, -(-int(s["size"]) // int(s["chunk_size"])))
+
+
+def _chunk_len(s: Dict[str, Any], n: int) -> int:
+    return min(int(s["chunk_size"]), int(s["size"]) - n * int(s["chunk_size"]))
+
+
+def _iso_age_secs(value: str) -> float:
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(value)).total_seconds()
+    except (TypeError, ValueError):
+        return 1e12
+
+
+async def _received_parts(s: Dict[str, Any]) -> List[int]:
+    """Pieces already saved in full (checked in storage, so it is right even after a server restart)."""
+    found: Dict[str, int] = {}
+    key = _bunny_password()
+    if key:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(f"{BUNNY_STORAGE_URL}/{_parts_dir(s['_id'])}/",
+                                    headers={"AccessKey": key, "Accept": "application/json"})
+        if resp.status_code == 404:
+            return []
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail="Could not check the upload. Please try again.")
+        for item in resp.json() or []:
+            if not item.get("IsDirectory"):
+                found[str(item.get("ObjectName", ""))] = int(item.get("Length") or 0)
+    else:
+        folder = os.path.join(LOCAL_FILES_DIR, *_parts_dir(s["_id"]).split("/"))
+        if os.path.isdir(folder):
+            for name in os.listdir(folder):
+                found[name] = os.path.getsize(os.path.join(folder, name))
+    return [n for n in range(_chunk_total(s)) if found.get(f"{n:05d}") == _chunk_len(s, n)]
+
+
+async def _remove_parts(uid: str):
+    key = _bunny_password()
+    if key:
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                await client.delete(f"{BUNNY_STORAGE_URL}/{_parts_dir(uid)}/", headers={"AccessKey": key})
+        except Exception as e:
+            print(f"[EaseGallery] Could not remove upload pieces {uid}: {e}")
+        return
+    shutil.rmtree(os.path.join(LOCAL_FILES_DIR, *_parts_dir(uid).split("/")), ignore_errors=True)
+
+
+async def _forget_old_uploads(owner_id: str):
+    for s in _by_owner(UPLOADS, owner_id):
+        finished_long_ago = s.get("photo_id") and _iso_age_secs(s.get("updated_at", "")) > 86400
+        if finished_long_ago or _iso_age_secs(s.get("updated_at", "")) > UPLOAD_KEEP_DAYS * 86400:
+            _delete(UPLOADS, s["_id"])
+            await _remove_parts(s["_id"])
+
+
+def _own_upload(gid: str, uid: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    s = _get(UPLOADS, uid)
+    if not s or s.get("owner_id") != user["id"] or s.get("gid") != gid:
+        raise HTTPException(status_code=404, detail="This upload was not found. Please upload the file again.")
+    return s
+
+
+def _upload_answer(s: Dict[str, Any], received: List[int]) -> Dict[str, Any]:
+    return {"success": True, "uploadId": s["_id"], "chunkSize": s["chunk_size"], "chunks": _chunk_total(s),
+            "received": received}
+
+
+@router.post("/galleries/{gid}/uploads")
+async def start_upload(gid: str, request: Request, payload: Dict[str, Any] = Body(...),
+                       user: Dict[str, Any] = Depends(require_user)):
+    """Starts (or continues) a large upload: { name, size, type, folder, fingerprint }.
+    Answers with the upload id, the piece size and the pieces already saved."""
+    g = _owned_gallery(gid, user)
+    plan = _require_paid_plan(user)
+    _require_file_storage()
+    name = str(payload.get("name") or "")[:200]
+    size = int(payload.get("size") or 0)
+    content_type = str(payload.get("type") or "").split(";")[0].strip().lower() or "application/octet-stream"
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    kind = _file_kind(content_type, name)
+    ext, store_type, limit = _store_type_for(kind, content_type, name)
+    if size > limit:
+        raise HTTPException(status_code=413, detail=f"This file is larger than {limit // (1024 * 1024)} MB.")
+    fingerprint = _clean_text(payload.get("fingerprint"), 300)
+    await _forget_old_uploads(user["id"])
+    if fingerprint:
+        for s in _by_owner(UPLOADS, user["id"]):
+            if s.get("gid") == gid and s.get("fingerprint") == fingerprint and int(s.get("size", 0)) == size:
+                if s.get("photo_id"):
+                    p = next((x for x in g.get("photos", []) if x["id"] == s["photo_id"]), None)
+                    if p:   # already uploaded: never add it twice
+                        return {"success": True, "uploadId": s["_id"], "done": True, "photo": _photo_out(p, request)}
+                    continue   # the photographer deleted it since: a new upload
+                s["updated_at"] = _now()
+                _put(UPLOADS, s)
+                return _upload_answer(s, await _received_parts(s))
+    _check_room(g, user, plan, size)
+    s = {"_id": secrets.token_urlsafe(12), "owner_id": user["id"], "gid": gid,
+         "name": _clean_file_name(name, kind, ext), "size": size, "type": store_type, "kind": kind, "ext": ext,
+         "folder": _clean_text(payload.get("folder"), 40), "fingerprint": fingerprint,
+         "chunk_size": CHUNK_BYTES, "created_at": _now(), "updated_at": _now()}
+    _put(UPLOADS, s)
+    return _upload_answer(s, [])
+
+
+@router.put("/galleries/{gid}/uploads/{uid}/chunks/{n}")
+async def upload_chunk(gid: str, uid: str, n: int, request: Request, user: Dict[str, Any] = Depends(require_user)):
+    """Body: piece n of the file, exactly chunkSize bytes (the last piece: what is left)."""
+    s = _own_upload(gid, uid, user)
+    if s.get("photo_id"):
+        return {"success": True, "done": True}
+    if n < 0 or n >= _chunk_total(s):
+        raise HTTPException(status_code=400, detail="Unknown piece of the file.")
+    expected = _chunk_len(s, n)
+    if int(request.headers.get("content-length") or 0) != expected:
+        raise HTTPException(status_code=400, detail="This piece of the file has the wrong size. Please try again.")
+    size = await _stream_to_storage(_part_path(uid, n), request, "application/octet-stream", expected)
+    if size != expected:
+        await _remove_files([_part_path(uid, n)])
+        raise HTTPException(status_code=400, detail="This piece of the file did not arrive in full. Please try again.")
+    latest = _get(UPLOADS, uid)
+    if latest:
+        latest["updated_at"] = _now()
+        _put(UPLOADS, latest)
+    return {"success": True}
+
+
+async def _join_parts(s: Dict[str, Any], path: str):
+    total = _chunk_total(s)
+    key = _bunny_password()
+    if not key:
+        full = os.path.join(LOCAL_FILES_DIR, *path.split("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+
+        def join():
+            with open(full, "wb") as out:
+                for n in range(total):
+                    with open(os.path.join(LOCAL_FILES_DIR, *_part_path(s["_id"], n).split("/")), "rb") as part:
+                        shutil.copyfileobj(part, out, 1024 * 1024)
+        await asyncio.to_thread(join)
+        return
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=30.0)) as client:
+        async def body():
+            for n in range(total):
+                async with client.stream("GET", f"{BUNNY_STORAGE_URL}/{_part_path(s['_id'], n)}",
+                                         headers={"AccessKey": key}) as part:
+                    if part.status_code != 200:
+                        raise RuntimeError(f"piece {n} could not be read ({part.status_code})")
+                    async for chunk in part.aiter_bytes():
+                        yield chunk
+        resp = await client.put(f"{BUNNY_STORAGE_URL}/{path}", content=body(), headers={
+            "AccessKey": key, "Content-Type": s["type"], "Content-Length": str(s["size"])})
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f"storage answered {resp.status_code} {resp.text[:200]}")
+
+
+async def _assemble_upload(uid: str):
+    s = _get(UPLOADS, uid)
+    if not s:
+        return
+    path = f"{FILES_PREFIX}/{s['gid']}/{secrets.token_urlsafe(18)}{s['ext']}"
+    try:
+        await _join_parts(s, path)
+        g = _get(GALLERIES, s["gid"])
+        if not g:   # the gallery was deleted meanwhile
+            await _remove_files([path])
+            _delete(UPLOADS, uid)
+            await _remove_parts(uid)
+            return
+        photo = {"id": secrets.token_urlsafe(6), "path": path, "name": s["name"], "size": int(s["size"]),
+                 "orig_size": int(s["size"]), "type": s["type"], "kind": s["kind"], "added_at": _now()}
+        folder_names = {f.lower(): f for f in g.get("folders", [])}
+        photo["folder"] = folder_names.get((s.get("folder") or "").lower(), "")
+        g.setdefault("photos", []).append(photo)
+        g["updated_at"] = _now()
+        _put(GALLERIES, g)
+        s = _get(UPLOADS, uid) or s
+        s["photo_id"] = photo["id"]
+        s.pop("assembling_since", None)
+        s.pop("assemble_error", None)
+        s["updated_at"] = _now()
+        _put(UPLOADS, s)
+        await _remove_parts(uid)
+    except Exception as e:
+        print(f"[EaseGallery] Joining upload {uid} failed: {e}")
+        await _remove_files([path])
+        s = _get(UPLOADS, uid)
+        if s:
+            s.pop("assembling_since", None)
+            s["assemble_error"] = "The file could not be saved to cloud storage. Please try again."
+            _put(UPLOADS, s)
+    finally:
+        _JOIN_TASKS.pop(uid, None)
+
+
+@router.post("/galleries/{gid}/uploads/{uid}/complete")
+async def complete_upload(gid: str, uid: str, request: Request, user: Dict[str, Any] = Depends(require_user)):
+    """Called when every piece is sent; call again every few seconds while it answers assembling: true.
+    missing: [...] = pieces that never arrived (send them, then call this again)."""
+    s = _own_upload(gid, uid, user)
+    if s.get("photo_id"):
+        g = _owned_gallery(gid, user)
+        p = next((x for x in g.get("photos", []) if x["id"] == s["photo_id"]), None)
+        if not p:
+            raise HTTPException(status_code=410, detail="This file was removed from the gallery.")
+        return {"success": True, "photo": _photo_out(p, request)}
+    if s.get("assembling_since") and _iso_age_secs(s["assembling_since"]) < ASSEMBLE_STALE_SECS:
+        return {"success": True, "assembling": True}
+    if s.get("assemble_error"):
+        error = s.pop("assemble_error")
+        _put(UPLOADS, s)
+        raise HTTPException(status_code=502, detail=error)
+    received = set(await _received_parts(s))
+    missing = [n for n in range(_chunk_total(s)) if n not in received]
+    if missing:
+        return {"success": True, "missing": missing}
+    g = _owned_gallery(gid, user)
+    _check_room(g, user, _require_paid_plan(user), 0)
+    s["assembling_since"] = _now()
+    s["updated_at"] = _now()
+    _put(UPLOADS, s)
+    _JOIN_TASKS[uid] = asyncio.create_task(_assemble_upload(uid))
+    return {"success": True, "assembling": True}
+
+
+@router.delete("/galleries/{gid}/uploads/{uid}")
+async def cancel_upload(gid: str, uid: str, user: Dict[str, Any] = Depends(require_user)):
+    """The photographer discarded an unfinished upload: its pieces are removed."""
+    s = _own_upload(gid, uid, user)
+    if s.get("photo_id") or s.get("assembling_since"):
+        return {"success": True, "finished": bool(s.get("photo_id"))}
+    _delete(UPLOADS, uid)
+    await _remove_parts(uid)
+    return {"success": True}
 
 
 MAX_VARIANT_BYTES = 6 * 1024 * 1024
