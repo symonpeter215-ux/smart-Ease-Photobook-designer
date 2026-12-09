@@ -70,7 +70,29 @@ async def _account_email(request: Request) -> str:
     email = _session_email((request.headers.get("x-ease-session") or "").strip())
     if email:
         return email
+    email = _smart_ease_email(request)
+    if email:
+        return email
     return await _google_email(request)
+
+
+def _smart_ease_email(request: Request) -> str:
+    """The email of a Smart Ease account session (the same sign-in as the website, Ease Gallery and the
+    desktop apps: email + password or Google), or '' when the bearer token is not one."""
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token or len(token) > 4096:
+        return ""
+    try:
+        from security import _load_session, _load_user
+        sess = _load_session(token)
+        if not sess:
+            return ""
+        user = _load_user(sess["user_id"]) or {}
+        return (user.get("email") or sess.get("email") or "").strip().lower()
+    except Exception as e:
+        print(f"[EaseBilling] Smart Ease session check failed: {e}")
+        return ""
 
 
 async def _google_email(request: Request) -> str:
@@ -201,7 +223,13 @@ def _plan(email: str) -> Dict[str, Any]:
     options = [{"months": m, "ugx": UGX.get(m), "usd": p,
                 "label": "1 month" if m == 1 else ("1 year" if m == 12 else f"{m} months")}
                for m, p in _plan_prices()]
-    out = {"email": email, "options": options}
+    try:
+        import api_routes
+        from security import whop_configured
+        whop = api_routes.whop_months_for(PACKAGE_ID) if whop_configured() else []
+    except Exception:
+        whop = []
+    out = {"email": email, "options": options, "packageId": PACKAGE_ID, "whopMonths": whop}
     if email in ADMIN_EMAILS:
         return {**out, "active": True, "status": "admin", "until": None}
     paid = _paid_until(_smart_user(email).get("id", ""))

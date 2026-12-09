@@ -81,6 +81,24 @@ def test_bad_months_refused(client):
     assert client.post("/api/v1/billing/checkout", headers=H, json={"months": 3}).status_code == 400
 
 
+def test_smart_ease_account_sign_in(client):
+    """Same sign-in as the website and Ease Gallery: a Smart Ease session token, no Google token."""
+    import security
+    user = billing_routes._smart_user("studio@example.com", create=True)
+    token = security.create_session(user["id"], "studio@example.com")
+    h = {"Authorization": f"Bearer {token}"}
+    p = client.get("/api/v1/billing/plan", headers=h).json()
+    assert p["email"] == "studio@example.com" and not p["active"]
+    r = client.put("/api/v1/billing/history", headers=h, json={"receipts": [{"receiptNo": "77", "receivedFrom": "Kato"}]})
+    assert r.status_code == 200, r.text
+    assert [x["receiptNo"] for x in client.get("/api/v1/billing/history", headers=h).json()["receipts"]] == ["77"]
+    # the standard checkout (as Ease Gallery uses) sells the Ease Business package
+    r = client.post("/api/v1/billing/checkout", headers=h, json={"months": 12})
+    assert r.status_code == 200 and r.json()["amount"] == 114.13
+    security.delete_session(token)
+    assert client.get("/api/v1/billing/plan", headers=h).status_code == 401
+
+
 def test_admin_always_has_it(client):
     from security import ADMIN_EMAILS
     client.who["email"] = sorted(ADMIN_EMAILS)[0]

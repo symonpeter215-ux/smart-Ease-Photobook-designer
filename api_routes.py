@@ -2688,7 +2688,9 @@ async def google_admin_callback(code: str = Query(default=""), state: str = Quer
 # "Authorized redirect URIs" in Google Cloud: clients then see easecreativesuite.com, not onrender.com
 # (which some Ugandan mobile networks can't reach either). Until then the admin console's address is used.
 GALLERY_GOOGLE_REDIRECT = "".join(os.environ.get("GALLERY_GOOGLE_REDIRECT", "").split()) or ADMIN_GOOGLE_REDIRECT
+# Ease Business (/receipt/) uses the same whole-page Google sign-in.
 GALLERY_RETURN_PREFIXES = ("https://easecreativesuite.com/gallery/", "https://www.easecreativesuite.com/gallery/",
+                           "https://easecreativesuite.com/receipt/", "https://www.easecreativesuite.com/receipt/",
                            "http://localhost:", "http://127.0.0.1:")
 
 
@@ -2731,7 +2733,8 @@ async def _finish_gallery_google(code: str, error: str, pending: Dict[str, Any])
         print(f"[GoogleAuth] gallery token exchange failed: {resp.status_code} {resp.text[:300]}")
         return fail("Google sign-in failed. Please try again.")
     try:
-        result = await google_auth_user({"idToken": resp.json()["id_token"], "sourceApp": "Ease Gallery",
+        result = await google_auth_user({"idToken": resp.json()["id_token"],
+                                         "sourceApp": "Ease Business" if "/receipt/" in back else "Ease Gallery",
                                          "deviceHostname": "WebPortal"})
     except HTTPException as e:
         return fail(str(e.detail))
