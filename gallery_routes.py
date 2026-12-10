@@ -857,6 +857,17 @@ async def update_gallery(gid: str, request: Request, payload: Dict[str, Any] = B
         g["is_locked"] = bool(payload.get("isLocked"))
     if "title" in payload:
         g["title"] = _clean_text(payload.get("title"), 120) or g.get("title", "")
+    renamed = ""
+    if "client" in payload and not g.get("is_portfolio"):
+        # Rename: the link (gallery id) and the PIN stay the same, so the client's invitation still works.
+        client = _clean_text(payload.get("client"), 80)
+        if not client:
+            raise HTTPException(status_code=400, detail="Please enter the client name.")
+        if client != g.get("client", ""):
+            if any(x["_id"] != gid and not x.get("is_portfolio") and x.get("client", "").lower() == client.lower()
+                   for x in _by_owner(GALLERIES, user["id"])):
+                raise HTTPException(status_code=409, detail=f'A gallery for "{client}" already exists.')
+            g["client"] = renamed = client
     if not g.get("is_portfolio"):
         if "expiresOn" in payload:
             g["expires_on"] = _parse_expiry(payload.get("expiresOn"))
@@ -886,6 +897,11 @@ async def update_gallery(gid: str, request: Request, payload: Dict[str, Any] = B
         g["favorites_updated_at"] = _now()
     g["updated_at"] = _now()
     _put(GALLERIES, g)
+    if renamed:  # the studio's notifications show the new name too
+        for e in _by_owner(EVENTS, user["id"]):
+            if e.get("gallery_id") == gid and e.get("client") != renamed:
+                e["client"] = renamed
+                _put(EVENTS, e)
     return {"success": True, "gallery": _gallery_out(g, request, owner_view=True)}
 
 
