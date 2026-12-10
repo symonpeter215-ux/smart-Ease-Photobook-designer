@@ -23,6 +23,7 @@ from gallery_routes import router as gallery_router
 from questionnaire_routes import router as questionnaire_router
 from billing_routes import router as billing_router
 from sign_routes import router as sign_router
+from select_routes import router as select_router
 
 # Initialize database
 init_db()
@@ -48,6 +49,7 @@ app.include_router(gallery_router)  # Ease Gallery client photo delivery
 app.include_router(questionnaire_router)  # Ease Gallery event questionnaires (clients fill them in by link)
 app.include_router(billing_router)  # Ease Billing receipt sync (keeps the Bunny key off the web app)
 app.include_router(sign_router)  # Ease Sign: contracts clients sign online
+app.include_router(select_router)  # Ease Select: free-version usage per account (web app)
 
 # Mount static frontend (Subscription & Revenue Manager Admin Console)
 STATIC_DIR = os.path.join(BASE_DIR, "static")
