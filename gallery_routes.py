@@ -14,11 +14,18 @@ Environment:
   BUNNY_STORAGE_PASSWORD        storage zone password (same one publish_to_bunny.py uses). Without it,
                                 files are kept on the server's disk (local testing only).
   GALLERY_FILES_BASE_URL        public address of the zone (default https://easecreativesuite.com)
+  UPLOAD_GATEWAY_URL            address of the upload gateway (upload_gateway/worker.js on Cloudflare)
+  UPLOAD_GATEWAY_SECRET         long random text, the same as GATEWAY_SECRET on the gateway. With both set,
+                                photo and video bytes go to the gateway instead of through this server
+                                (Render's free plan only includes 5 GB of outgoing traffic a month).
 
 Storage allowances come from the photographer's plan (GALLERY_PLANS below).
 """
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -953,26 +960,33 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
     kind = _file_kind(content_type, name)
     _check_room(g, user, plan, int(request.headers.get("content-length") or 0))
 
-    photo_id = secrets.token_urlsafe(6)
     ext, store_type, limit = _store_type_for(kind, content_type, name)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ext}"
     size = await _stream_to_storage(path, request, store_type, limit)
+    photo = _record_photo(gid, user, path, size, name, kind, ext, store_type, content_type, folder, preview, osize)
+    return {"success": True, "photo": _photo_out(photo, request)}
 
-    clean_name = _clean_file_name(name, kind, ext)
-    photo = {"id": photo_id, "path": path, "name": clean_name, "size": size, "type": store_type, "kind": kind,
-             "added_at": _now()}
+
+def _record_photo(gid: str, user: Dict[str, Any], path: str, size: int, name: str, kind: str, ext: str,
+                  store_type: str, content_type: str, folder: str, preview: int, osize: int) -> Dict[str, Any]:
+    """Adds a file already saved in storage to the gallery (the same file twice is only added once)."""
+    # Re-read so two uploads finishing together don't overwrite each other's entry.
+    g = _owned_gallery(gid, user)
+    same = next((p for p in g.get("photos", []) if p.get("path") == path), None)
+    if same:
+        return same
+    photo = {"id": secrets.token_urlsafe(6), "path": path, "name": _clean_file_name(name, kind, ext), "size": size,
+             "type": store_type, "kind": kind, "added_at": _now()}
     if osize > 0:
         photo["orig_size"] = osize
     if preview and kind == "image" and content_type in ("image/jpeg", "image/webp"):
         photo["preview_path"] = path
-    # Re-read so two uploads finishing together don't overwrite each other's entry.
-    g = _owned_gallery(gid, user)
     folder_names = {n.lower(): n for n in g.get("folders", [])}
     photo["folder"] = folder_names.get(_clean_text(folder, 40).lower(), "")
     g.setdefault("photos", []).append(photo)
     g["updated_at"] = _now()
     _put(GALLERIES, g)
-    return {"success": True, "photo": _photo_out(photo, request)}
+    return photo
 
 
 def _clean_file_name(name: str, kind: str, ext: str) -> str:
@@ -1067,8 +1081,16 @@ def _own_upload(gid: str, uid: str, user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _upload_answer(s: Dict[str, Any], received: List[int]) -> Dict[str, Any]:
-    return {"success": True, "uploadId": s["_id"], "chunkSize": s["chunk_size"], "chunks": _chunk_total(s),
-            "received": received}
+    out = {"success": True, "uploadId": s["_id"], "chunkSize": s["chunk_size"], "chunks": _chunk_total(s),
+           "received": received}
+    gw = _gateway()
+    if gw and _chunk_total(s) <= GATEWAY_MAX_PIECES:
+        # The pieces go to the upload gateway (Cloudflare), not through this server.
+        out["gateway"] = gw[0]
+        out["ticket"] = _make_ticket(gw[1], {"m": "parts", "d": _parts_dir(s["_id"]), "c": _chunk_total(s),
+                                             "s": int(s["chunk_size"]), "z": int(s["size"]),
+                                             "e": int(time.time()) + UPLOAD_KEEP_DAYS * 86400})
+    return out
 
 
 @router.post("/galleries/{gid}/uploads")
@@ -1105,7 +1127,8 @@ async def start_upload(gid: str, request: Request, payload: Dict[str, Any] = Bod
     s = {"_id": secrets.token_urlsafe(12), "owner_id": user["id"], "gid": gid,
          "name": _clean_file_name(name, kind, ext), "size": size, "type": store_type, "kind": kind, "ext": ext,
          "folder": _clean_text(payload.get("folder"), 40), "fingerprint": fingerprint,
-         "chunk_size": CHUNK_BYTES, "created_at": _now(), "updated_at": _now()}
+         "chunk_size": _gateway_chunk_bytes(size) if _gateway() else CHUNK_BYTES,
+         "created_at": _now(), "updated_at": _now()}
     _put(UPLOADS, s)
     return _upload_answer(s, [])
 
@@ -1134,6 +1157,20 @@ async def upload_chunk(gid: str, uid: str, n: int, request: Request, user: Dict[
 
 async def _join_parts(s: Dict[str, Any], path: str):
     total = _chunk_total(s)
+    gw = _gateway()
+    if gw and total <= GATEWAY_MAX_PIECES:
+        # The gateway reads the pieces and saves the whole file, so the bytes never pass through this server.
+        ticket = _make_ticket(gw[1], {"m": "join", "d": _parts_dir(s["_id"]), "c": total, "s": int(s["chunk_size"]),
+                                      "z": int(s["size"]), "p": path, "t": s["type"], "e": int(time.time()) + 3600})
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(1800.0, connect=30.0)) as client:
+                resp = await client.post(f"{gw[0]}/join", json={"ticket": ticket})
+            if resp.status_code == 200:
+                return
+            print(f"[EaseGallery] Upload gateway could not join {s['_id']}: {resp.status_code} {resp.text[:200]}")
+        except httpx.HTTPError as e:
+            print(f"[EaseGallery] Upload gateway unreachable for joining {s['_id']}: {e}")
+        # The file is never lost: this server joins the pieces itself instead (the old way).
     key = _bunny_password()
     if not key:
         full = os.path.join(LOCAL_FILES_DIR, *path.split("/"))
@@ -1261,13 +1298,19 @@ async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: 
         raise HTTPException(status_code=415, detail="Small copies must be JPEG or WebP.")
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}-{kind}{ALLOWED_TYPES[content_type]}"
     size = await _stream_to_storage(path, request, content_type, MAX_VARIANT_BYTES, limited=False)
+    return await _record_variant(gid, photo_id, kind, path, size, w, h, user, request)
 
+
+async def _record_variant(gid: str, photo_id: str, kind: str, path: str, size: int, w: int, h: int,
+                          user: Dict[str, Any], request: Request) -> Dict[str, Any]:
     # Re-read: other uploads may have changed the gallery meanwhile.
     g = _owned_gallery(gid, user)
     photo = next((p for p in g.get("photos", []) if p["id"] == photo_id), None)
     if not photo:
         await _remove_files([path])
         raise HTTPException(status_code=404, detail="Photo not found.")
+    if photo.get(f"{kind}_path") == path:   # already recorded (the app asked twice)
+        return {"success": True, "photo": _photo_out(photo, request)}
     old = photo.get(f"{kind}_path")
     old_size = int(photo.get(f"{kind}_bytes", 0))
     photo[f"{kind}_path"] = path
@@ -1280,6 +1323,155 @@ async def upload_photo_variant(gid: str, photo_id: str, request: Request, kind: 
     if old and old != photo.get("path"):  # the viewer copy may be the photo itself (fast upload)
         await _remove_files([old])
     return {"success": True, "photo": _photo_out(photo, request)}
+
+
+# ---------------------------------------------------------------------------
+# Upload gateway (upload_gateway/worker.js, a free Cloudflare Worker). Render's free plan includes 5 GB of
+# outgoing traffic a month, and every file sent through this server counted against it (videos twice: once
+# in pieces, once when joined). With UPLOAD_GATEWAY_URL and UPLOAD_GATEWAY_SECRET set, the app sends file
+# bytes to the gateway, which saves them in Bunny. This server only signs tickets (where a file may be saved
+# and how large it may be) and checks the gateway's signed receipts before adding the file to a gallery.
+# Without the two settings (or when the gateway can't be reached) files come through this server as before.
+# ---------------------------------------------------------------------------
+GATEWAY_MAX_PIECES = 45            # the gateway joins at most 48 pieces (Cloudflare's free-plan request limit)
+GATEWAY_TICKET_SECS = 6 * 3600
+
+
+def _gateway():
+    """(address, secret) of the upload gateway, or None when it is not set up."""
+    url = (os.environ.get("UPLOAD_GATEWAY_URL") or "").strip().rstrip("/")
+    secret = (os.environ.get("UPLOAD_GATEWAY_SECRET") or "").strip()
+    if url.startswith("http") and len(secret) >= 32 and _bunny_password():
+        return url, secret
+    return None
+
+
+def _gateway_chunk_bytes(size: int) -> int:
+    """8 MB pieces, larger for very large files so there are never more than GATEWAY_MAX_PIECES (whole MBs)."""
+    mb = 1024 * 1024
+    per_piece = -(-int(size) // GATEWAY_MAX_PIECES)          # rounded up
+    return max(CHUNK_BYTES, -(-per_piece // mb) * mb)
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _sign(secret: str, message: str) -> str:
+    return _b64(hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest())
+
+
+def _make_ticket(secret: str, payload: Dict[str, Any]) -> str:
+    body = _b64(json.dumps(payload, separators=(",", ":")).encode())
+    return f"{body}.{_sign(secret, 'ticket|' + body)}"
+
+
+def _checked_receipt(payload: Dict[str, Any], user: Dict[str, Any], gid: str, kind: str):
+    """The ticket this server signed + the gateway's receipt that the file was saved: (ticket contents, size)."""
+    gw = _gateway()
+    if not gw:
+        raise HTTPException(status_code=503, detail="Uploading through the gateway is switched off. Please upload the file again.")
+    ticket = str(payload.get("ticket") or "")
+    receipt = str(payload.get("receipt") or "")
+    try:
+        size = int(payload.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    body, _, sig = ticket.partition(".")
+    refused = HTTPException(status_code=400, detail="The upload could not be confirmed. Please upload the file again.")
+    if not body or not hmac.compare_digest(sig.encode(), _sign(gw[1], "ticket|" + body).encode()):
+        raise refused
+    if not hmac.compare_digest(receipt.encode(), _sign(gw[1], f"receipt|{ticket}|{size}").encode()):
+        raise refused
+    t = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    if t.get("g") != gid or t.get("o") != user["id"] or t.get("k") != kind or not (0 < size <= int(t.get("max") or 0)):
+        raise refused
+    return t, size
+
+
+def _variant_ticket(secret: str, gid: str, photo_id: str, kind: str, user: Dict[str, Any]) -> str:
+    path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}-{kind}.jpg"
+    return _make_ticket(secret, {"m": "put", "p": path, "max": MAX_VARIANT_BYTES, "t": "image/jpeg",
+                                 "e": int(time.time()) + 86400, "g": gid, "o": user["id"], "k": "variant",
+                                 "ph": photo_id, "vk": kind})
+
+
+@router.post("/galleries/{gid}/photos/ticket")
+async def photo_upload_ticket(gid: str, payload: Dict[str, Any] = Body(...), user: Dict[str, Any] = Depends(require_user)):
+    """{ name, size, type } -> { gateway, ticket } to send the file to the upload gateway, then
+    /photos/register. gateway: null = the gateway is not set up: upload to /photos as before."""
+    gw = _gateway()
+    if not gw:
+        return {"success": True, "gateway": None}
+    g = _owned_gallery(gid, user)
+    plan = _require_paid_plan(user)
+    name = str(payload.get("name") or "")[:200]
+    try:
+        size = int(payload.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    content_type = str(payload.get("type") or "").split(";")[0].strip().lower() or "application/octet-stream"
+    if size <= 0:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    kind = _file_kind(content_type, name)
+    ext, store_type, limit = _store_type_for(kind, content_type, name)
+    if size > limit:
+        raise HTTPException(status_code=413, detail=f"This file is larger than {limit // (1024 * 1024)} MB.")
+    _check_room(g, user, plan, size)
+    path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ext}"
+    ticket = _make_ticket(gw[1], {"m": "put", "p": path, "max": size, "t": store_type,
+                                  "e": int(time.time()) + GATEWAY_TICKET_SECS, "g": gid, "o": user["id"],
+                                  "k": "file", "n": name, "ct": content_type})
+    return {"success": True, "gateway": gw[0], "ticket": ticket}
+
+
+@router.post("/galleries/{gid}/photos/register")
+async def register_photo(gid: str, request: Request, payload: Dict[str, Any] = Body(...),
+                         user: Dict[str, Any] = Depends(require_user)):
+    """{ ticket, receipt, size, folder, preview, osize }: adds a file the gateway saved to the gallery.
+    Photos also get tickets for their small copies (variantTickets), so those skip a request each."""
+    t, size = _checked_receipt(payload, user, gid, "file")
+    kind = _file_kind(t["ct"], t["n"])
+    ext, store_type, _ = _store_type_for(kind, t["ct"], t["n"])
+    try:
+        preview, osize = int(payload.get("preview") or 0), int(payload.get("osize") or 0)
+    except (TypeError, ValueError):
+        preview, osize = 0, 0
+    photo = _record_photo(gid, user, t["p"], size, t["n"], kind, ext, store_type, t["ct"],
+                          str(payload.get("folder") or ""), preview, osize)
+    out = {"success": True, "photo": _photo_out(photo, request)}
+    if kind == "image":
+        secret = _gateway()[1]
+        out["variantTickets"] = {k: _variant_ticket(secret, gid, photo["id"], k, user) for k in VARIANT_KINDS}
+    return out
+
+
+@router.post("/galleries/{gid}/photos/{photo_id}/variant/ticket")
+async def variant_upload_ticket(gid: str, photo_id: str, kind: str = "thumb", user: Dict[str, Any] = Depends(require_user)):
+    """A ticket for one small JPEG copy (see /variant). gateway: null = upload to /variant as before."""
+    gw = _gateway()
+    if not gw:
+        return {"success": True, "gateway": None}
+    if kind not in VARIANT_KINDS:
+        raise HTTPException(status_code=400, detail="Unknown photo size.")
+    g = _owned_gallery(gid, user)
+    if not any(p["id"] == photo_id for p in g.get("photos", [])):
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    return {"success": True, "gateway": gw[0], "ticket": _variant_ticket(gw[1], gid, photo_id, kind, user)}
+
+
+@router.post("/galleries/{gid}/photos/{photo_id}/variant/register")
+async def register_variant(gid: str, photo_id: str, request: Request, payload: Dict[str, Any] = Body(...),
+                           user: Dict[str, Any] = Depends(require_user)):
+    """{ ticket, receipt, size, w, h }: records a small copy the gateway saved."""
+    t, size = _checked_receipt(payload, user, gid, "variant")
+    if t.get("ph") != photo_id or t.get("vk") not in VARIANT_KINDS:
+        raise HTTPException(status_code=400, detail="The upload could not be confirmed. Please upload the file again.")
+    try:
+        w, h = int(payload.get("w") or 0), int(payload.get("h") or 0)
+    except (TypeError, ValueError):
+        w, h = 0, 0
+    return await _record_variant(gid, photo_id, t["vk"], t["p"], size, w, h, user, request)
 
 
 @router.post("/galleries/{gid}/photos/folder")
