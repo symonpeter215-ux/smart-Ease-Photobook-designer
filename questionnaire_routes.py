@@ -161,7 +161,25 @@ CATEGORIES: Dict[str, Dict[str, Any]] = {
             _q("party_end", "What time is the party expected to end?", TIME, {"activity": "Party ends", "place": "venue"}),
         ],
     },
+    # The photographer names the event and writes the questions (General Event Information comes first,
+    # and can be edited or removed too).
+    "custom": {"label": "Custom", "questions": []},
 }
+
+# Kinds of answer a photographer can choose for a question they add or change.
+ANSWER_TYPES: Dict[str, List[Dict[str, str]]] = {
+    "text": [_f("text", "text", "Answer")],
+    "longtext": [_f("text", "longtext", "Answer")],
+    "number": [_f("number", "number", "Number")],
+    "time": TIME,
+    "time_place": TIME_PLACE,
+    "date": [_f("date", "date", "Date")],
+    "phone": [_f("phone", "phone", "Phone number")],
+    "name_phone": [_f("name", "text", "Name"), _f("phone", "phone", "Phone number")],
+}
+MAX_SECTIONS = 12
+MAX_QUESTIONS = 150
+KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 STATUS_LABELS = {"draft": "Draft", "link_sent": "Link Sent", "in_progress": "In Progress",
                  "submitted": "Submitted", "updated": "Updated"}
@@ -170,28 +188,104 @@ TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-def _sections(category: str) -> List[Dict[str, Any]]:
+def _sections(category: str, label: str = "") -> List[Dict[str, Any]]:
+    """The standard questions for an event category."""
     cat = CATEGORIES[category]
-    return [GENERAL, {"title": cat["label"], "questions": cat["questions"]}]
+    return [GENERAL, {"title": label or (cat["label"] if category != "custom" else "Event Questions"),
+                      "questions": cat["questions"]}]
 
 
-def _spec_out(category: str) -> Dict[str, Any]:
-    return {"category": category, "label": CATEGORIES[category]["label"], "sections": _sections(category)}
+def _q_label(q: Dict[str, Any]) -> str:
+    """The event name the client and the studio see (a custom event keeps the name the photographer gave)."""
+    return q.get("custom_label") or CATEGORIES[q["category"]]["label"]
+
+
+def _q_sections(q: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """This questionnaire's questions: the photographer's own edited copy, or the standard ones."""
+    return q.get("sections") or _sections(q["category"], q.get("custom_label", ""))
+
+
+def _qtype(question: Dict[str, Any]) -> str:
+    """The answer kind of a question ('' = a standard question whose answer boxes match no single kind)."""
+    sig = [(f["k"], f["type"]) for f in question["fields"]]
+    for name, fields in ANSWER_TYPES.items():
+        if sig == [(f["k"], f["type"]) for f in fields]:
+            return name
+    return ""
+
+
+def _with_types(sections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{"title": s["title"], "questions": [{**qq, "type": _qtype(qq)} for qq in s["questions"]]} for s in sections]
+
+
+def _spec_out(q: Dict[str, Any]) -> Dict[str, Any]:
+    return {"category": q["category"], "label": _q_label(q), "sections": _with_types(_q_sections(q))}
 
 
 def _all_specs() -> Dict[str, Any]:
-    return {k: _spec_out(k) for k in CATEGORIES}
+    return {k: _spec_out({"category": k}) for k in CATEGORIES}
+
+
+def _clean_sections(raw: Any, current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The photographer's edited questions. A question keeps its key (so the client's answer stays with it)
+    and, unless its answer kind was changed, its answer boxes and its place in the event programme."""
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(status_code=400, detail="Please add at least one question.")
+    if len(raw) > MAX_SECTIONS:
+        raise HTTPException(status_code=400, detail=f"A questionnaire can have up to {MAX_SECTIONS} sections.")
+    known = {qq["key"]: qq for s in current for qq in s["questions"]}
+    used, out, total = set(), [], 0
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        title = _clean_text(s.get("title"), 80) or "Questions"
+        questions = []
+        for item in (s.get("questions") or []):
+            if not isinstance(item, dict):
+                continue
+            label = _clean_text(item.get("label"), 300)
+            if not label:
+                continue
+            key = str(item.get("key") or "")
+            kind = str(item.get("type") or "")
+            base = known.get(key) if KEY_RE.match(key) else None
+            if base and (not kind or kind == _qtype(base)):
+                fields, tl = base["fields"], base.get("tl")
+            else:
+                if kind not in ANSWER_TYPES:
+                    raise HTTPException(status_code=400, detail=f'Please choose the kind of answer for "{label[:60]}".')
+                fields = ANSWER_TYPES[kind]
+                tl = (base or {}).get("tl") if kind in ("time", "time_place") else None
+                if kind in ("time", "time_place") and not tl:
+                    tl = {"activity": label[:120]}
+                if not base:
+                    key = ""
+            if kind in ("time", "time_place") or (tl and not kind):
+                activity = _clean_text(item.get("activity"), 120)
+                if activity and tl:
+                    tl = {**tl, "activity": activity}
+            if not key or key in used:
+                key = "c_" + secrets.token_hex(4)
+            used.add(key)
+            questions.append(_q(key, label, fields, tl))
+            total += 1
+        out.append({"title": title, "questions": questions})
+    if not total:
+        raise HTTPException(status_code=400, detail="Please add at least one question.")
+    if total > MAX_QUESTIONS:
+        raise HTTPException(status_code=400, detail=f"A questionnaire can have up to {MAX_QUESTIONS} questions.")
+    return [s for s in out if s["questions"]]
 
 
 # ---------------------------------------------------------------------------
 # Answers: only this questionnaire's questions, each value checked by its type
 # ---------------------------------------------------------------------------
 
-def _clean_answers(category: str, raw: Any) -> Dict[str, Dict[str, str]]:
+def _clean_answers(sections: List[Dict[str, Any]], raw: Any) -> Dict[str, Dict[str, str]]:
     if not isinstance(raw, dict):
         raise HTTPException(status_code=400, detail="The answers could not be read. Please try again.")
     out: Dict[str, Dict[str, str]] = {}
-    for section in _sections(category):
+    for section in sections:
         for q in section["questions"]:
             given = raw.get(q["key"])
             if not isinstance(given, dict):
@@ -262,9 +356,9 @@ def _sort_programme(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(timed, key=key) + untimed
 
 
-def _build_programme(category: str, answers: Dict[str, Dict[str, str]]) -> List[Dict[str, Any]]:
+def _build_programme(sections: List[Dict[str, Any]], answers: Dict[str, Dict[str, str]]) -> List[Dict[str, Any]]:
     items = []
-    for section in _sections(category):
+    for section in sections:
         for q in section["questions"]:
             tl = q.get("tl")
             a = answers.get(q["key"]) or {}
@@ -331,7 +425,7 @@ def _studio_name(owner_id: str) -> Dict[str, str]:
 def _owner_out(q: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": q["_id"], "token": q.get("token", ""), "category": q["category"],
-        "categoryLabel": CATEGORIES[q["category"]]["label"], "client": q.get("client", ""),
+        "categoryLabel": _q_label(q), "customLabel": q.get("custom_label", ""), "client": q.get("client", ""),
         "clientPhone": q.get("client_phone", ""), "galleryId": q.get("gallery_id", ""),
         "eventName": q.get("event_name", ""), "eventDate": q.get("event_date", ""), "details": q.get("details", ""),
         "status": q.get("status", "draft"), "statusLabel": STATUS_LABELS.get(q.get("status", "draft"), "Draft"),
@@ -342,7 +436,7 @@ def _owner_out(q: Dict[str, Any]) -> Dict[str, Any]:
         "history": q.get("history") or [], "programme": q.get("programme") or [],
         "programmeEdited": bool(q.get("programme_edited")), "programmeUpdatedAt": q.get("programme_updated_at", ""),
         "clientUpdatedAfterEdit": bool(q.get("client_updated_after_edit")),
-        "internalNotes": q.get("internal_notes", ""),
+        "internalNotes": q.get("internal_notes", ""), "spec": _spec_out(q), "questionsEdited": bool(q.get("sections")),
     }
 
 
@@ -350,11 +444,11 @@ def _public_out(q: Dict[str, Any]) -> Dict[str, Any]:
     studio = _studio_name(q["owner_id"])
     submitted = q.get("status") in ("submitted", "updated")
     return {
-        "category": q["category"], "categoryLabel": CATEGORIES[q["category"]]["label"],
+        "category": q["category"], "categoryLabel": _q_label(q),
         "client": q.get("client", ""), "eventName": q.get("event_name", ""), "eventDate": q.get("event_date", ""),
         "studioName": studio["name"], "studioWhatsapp": studio["whatsapp"],
         "status": q.get("status", "draft"), "submitted": submitted, "submittedAt": q.get("submitted_at", ""),
-        "locked": bool(q.get("locked")), "answers": q.get("answers") or {}, "spec": _spec_out(q["category"]),
+        "locked": bool(q.get("locked")), "answers": q.get("answers") or {}, "spec": _spec_out(q),
     }
 
 
@@ -422,15 +516,25 @@ async def create_questionnaire(payload: Dict[str, Any] = Body(...), user: Dict[s
             datetime.strptime(event_date, "%Y-%m-%d")
         except ValueError:
             raise HTTPException(status_code=400, detail="Please choose a valid event date.")
+    custom_label = _clean_text(payload.get("customLabel"), 60)
+    if category == "custom" and not custom_label:
+        raise HTTPException(status_code=400, detail="Please type the name of the event (for example Baby Shower).")
+    copy_from = str(payload.get("copyFrom") or "")[:40]
+    source = _owned(copy_from, user) if copy_from else None
     now = _now()
     q = {
         "_id": "Q" + secrets.token_hex(8), "owner_id": user["id"], "category": category, "client": client,
+        "custom_label": custom_label,
         "client_phone": _clean_phone(payload.get("clientPhone")), "gallery_id": gallery_id,
         "event_name": _clean_text(payload.get("eventName"), 120), "event_date": event_date,
         "details": str(payload.get("details") or "").strip()[:600], "status": "draft", "active": True,
         "locked": False, "answers": {}, "history": [], "programme": [], "programme_edited": False,
         "internal_notes": "", "created_at": now, "updated_at": now,
     }
+    if source:   # start from the questions of one of the studio's earlier questionnaires
+        q["sections"] = json.loads(json.dumps(_q_sections(source)))
+        if not custom_label and source.get("category") == category:
+            q["custom_label"] = source.get("custom_label", "")
     _new_link(q)
     _put(QUESTIONNAIRES, q)
     return {"success": True, "questionnaire": _owner_out(q)}
@@ -452,7 +556,7 @@ async def update_questionnaire(qid: str, payload: Dict[str, Any] = Body(...), us
         _new_link(q)
         q["active"] = True
     elif action == "rebuild":
-        q["programme"] = _build_programme(q["category"], q.get("answers") or {})
+        q["programme"] = _build_programme(_q_sections(q), q.get("answers") or {})
         q["programme_edited"] = False
         q["client_updated_after_edit"] = False
         q["programme_updated_at"] = _now()
@@ -464,6 +568,15 @@ async def update_questionnaire(qid: str, payload: Dict[str, Any] = Body(...), us
         q["programme_edited"] = True
         q["client_updated_after_edit"] = False
         q["programme_updated_at"] = _now()
+    if "customLabel" in payload:
+        label = _clean_text(payload.get("customLabel"), 60)
+        if q["category"] == "custom" and not label:
+            raise HTTPException(status_code=400, detail="Please type the name of the event.")
+        q["custom_label"] = label
+    if payload.get("resetQuestions"):
+        q.pop("sections", None)
+    elif "sections" in payload:
+        q["sections"] = _clean_sections(payload["sections"], _q_sections(q))
     if "internalNotes" in payload:
         q["internal_notes"] = str(payload.get("internalNotes") or "").strip()[:3000]
     if "eventName" in payload:
@@ -509,7 +622,7 @@ async def public_questionnaire(token: str):
 async def save_questionnaire_progress(token: str, payload: Dict[str, Any] = Body(...)):
     q = _by_token(token)
     _refuse_if_locked(q)
-    q["answers"] = _clean_answers(q["category"], payload.get("answers"))
+    q["answers"] = _clean_answers(_q_sections(q), payload.get("answers"))
     if q.get("status") in ("draft", "link_sent"):
         q["status"] = "in_progress"
     q["saved_at"] = _now()
@@ -522,7 +635,7 @@ async def save_questionnaire_progress(token: str, payload: Dict[str, Any] = Body
 async def submit_questionnaire(token: str, payload: Dict[str, Any] = Body(...)):
     q = _by_token(token)
     _refuse_if_locked(q)
-    answers = _clean_answers(q["category"], payload.get("answers"))
+    answers = _clean_answers(_q_sections(q), payload.get("answers"))
     if not answers:
         raise HTTPException(status_code=400, detail="Please answer at least one question before submitting.")
     was_submitted = q.get("status") in ("submitted", "updated")
@@ -540,7 +653,7 @@ async def submit_questionnaire(token: str, payload: Dict[str, Any] = Body(...)):
         # The studio already worked on the programme: keep it, and tell them the answers changed.
         q["client_updated_after_edit"] = True
     else:
-        q["programme"] = _build_programme(q["category"], answers)
+        q["programme"] = _build_programme(_q_sections(q), answers)
         q["programme_updated_at"] = now
     _put(QUESTIONNAIRES, q)
     _add_event({"_id": q["_id"], "owner_id": q["owner_id"], "client": q.get("client") or q.get("event_name", "")},
