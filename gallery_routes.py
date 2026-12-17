@@ -541,7 +541,7 @@ def _photo_out(p: Dict[str, Any], request: Request, g: Optional[Dict[str, Any]] 
     f = lambda key: _file_url(p[key], request) if p.get(key) else ""
     kind = p.get("kind", "image")
     out = {"id": p["id"], "name": p.get("name", ""), "size": p.get("size", 0), "addedAt": p.get("added_at", ""),
-           "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", ""), "kind": kind,
+           "modifiedAt": p.get("modified", 0), "w": p.get("w", 0), "h": p.get("h", 0), "folder": p.get("folder", ""), "kind": kind,
            "type": p.get("type", "")}
     if owner_view or g is None:
         out["origSize"] = p.get("orig_size") or p.get("size", 0)
@@ -948,11 +948,12 @@ def _store_type_for(kind: str, content_type: str, name: str):
 
 @router.post("/galleries/{gid}/photos")
 async def upload_photo(gid: str, request: Request, name: str = "", folder: str = "", preview: int = 0,
-                       osize: int = 0, user: Dict[str, Any] = Depends(require_user)):
+                       osize: int = 0, modified: int = 0, user: Dict[str, Any] = Depends(require_user)):
     """Body is the raw image file (Content-Type image/jpeg etc.). folder = one of the gallery's folders.
     preview=1: the app sent a screen-size copy (fast upload), so the same file is also the viewer copy
     and no separate 'preview' needs uploading. osize = the size of the file on the photographer's device
-    (before any fast copy), so the app can recognise files that are already in the gallery."""
+    (before any fast copy), so the app can recognise files that are already in the gallery.
+    modified = the file's own date (ms since 1970), for sorting by date modified."""
     g = _owned_gallery(gid, user)
     plan = _require_paid_plan(user)
     _require_file_storage()
@@ -963,12 +964,22 @@ async def upload_photo(gid: str, request: Request, name: str = "", folder: str =
     ext, store_type, limit = _store_type_for(kind, content_type, name)
     path = f"{FILES_PREFIX}/{gid}/{secrets.token_urlsafe(18)}{ext}"
     size = await _stream_to_storage(path, request, store_type, limit)
-    photo = _record_photo(gid, user, path, size, name, kind, ext, store_type, content_type, folder, preview, osize)
+    photo = _record_photo(gid, user, path, size, name, kind, ext, store_type, content_type, folder, preview, osize,
+                          modified)
     return {"success": True, "photo": _photo_out(photo, request)}
 
 
+def _file_date(value: Any) -> int:
+    """A file's own date as sent by the app (ms since 1970); 0 when missing or not a number."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _record_photo(gid: str, user: Dict[str, Any], path: str, size: int, name: str, kind: str, ext: str,
-                  store_type: str, content_type: str, folder: str, preview: int, osize: int) -> Dict[str, Any]:
+                  store_type: str, content_type: str, folder: str, preview: int, osize: int,
+                  modified: int = 0) -> Dict[str, Any]:
     """Adds a file already saved in storage to the gallery (the same file twice is only added once)."""
     # Re-read so two uploads finishing together don't overwrite each other's entry.
     g = _owned_gallery(gid, user)
@@ -979,6 +990,8 @@ def _record_photo(gid: str, user: Dict[str, Any], path: str, size: int, name: st
              "type": store_type, "kind": kind, "added_at": _now()}
     if osize > 0:
         photo["orig_size"] = osize
+    if modified > 0:
+        photo["modified"] = modified
     if preview and kind == "image" and content_type in ("image/jpeg", "image/webp"):
         photo["preview_path"] = path
     folder_names = {n.lower(): n for n in g.get("folders", [])}
@@ -1096,7 +1109,7 @@ def _upload_answer(s: Dict[str, Any], received: List[int]) -> Dict[str, Any]:
 @router.post("/galleries/{gid}/uploads")
 async def start_upload(gid: str, request: Request, payload: Dict[str, Any] = Body(...),
                        user: Dict[str, Any] = Depends(require_user)):
-    """Starts (or continues) a large upload: { name, size, type, folder, fingerprint }.
+    """Starts (or continues) a large upload: { name, size, type, folder, fingerprint, modified }.
     Answers with the upload id, the piece size and the pieces already saved."""
     g = _owned_gallery(gid, user)
     plan = _require_paid_plan(user)
@@ -1127,6 +1140,7 @@ async def start_upload(gid: str, request: Request, payload: Dict[str, Any] = Bod
     s = {"_id": secrets.token_urlsafe(12), "owner_id": user["id"], "gid": gid,
          "name": _clean_file_name(name, kind, ext), "size": size, "type": store_type, "kind": kind, "ext": ext,
          "folder": _clean_text(payload.get("folder"), 40), "fingerprint": fingerprint,
+         "modified": _file_date(payload.get("modified")),
          "chunk_size": _gateway_chunk_bytes(size) if _gateway() else CHUNK_BYTES,
          "created_at": _now(), "updated_at": _now()}
     _put(UPLOADS, s)
@@ -1213,6 +1227,8 @@ async def _assemble_upload(uid: str):
             return
         photo = {"id": secrets.token_urlsafe(6), "path": path, "name": s["name"], "size": int(s["size"]),
                  "orig_size": int(s["size"]), "type": s["type"], "kind": s["kind"], "added_at": _now()}
+        if s.get("modified"):
+            photo["modified"] = s["modified"]
         folder_names = {f.lower(): f for f in g.get("folders", [])}
         photo["folder"] = folder_names.get((s.get("folder") or "").lower(), "")
         g.setdefault("photos", []).append(photo)
@@ -1428,7 +1444,7 @@ async def photo_upload_ticket(gid: str, payload: Dict[str, Any] = Body(...), use
 @router.post("/galleries/{gid}/photos/register")
 async def register_photo(gid: str, request: Request, payload: Dict[str, Any] = Body(...),
                          user: Dict[str, Any] = Depends(require_user)):
-    """{ ticket, receipt, size, folder, preview, osize }: adds a file the gateway saved to the gallery.
+    """{ ticket, receipt, size, folder, preview, osize, modified }: adds a file the gateway saved to the gallery.
     Photos also get tickets for their small copies (variantTickets), so those skip a request each."""
     t, size = _checked_receipt(payload, user, gid, "file")
     kind = _file_kind(t["ct"], t["n"])
@@ -1438,7 +1454,7 @@ async def register_photo(gid: str, request: Request, payload: Dict[str, Any] = B
     except (TypeError, ValueError):
         preview, osize = 0, 0
     photo = _record_photo(gid, user, t["p"], size, t["n"], kind, ext, store_type, t["ct"],
-                          str(payload.get("folder") or ""), preview, osize)
+                          str(payload.get("folder") or ""), preview, osize, _file_date(payload.get("modified")))
     out = {"success": True, "photo": _photo_out(photo, request)}
     if kind == "image":
         secret = _gateway()[1]
