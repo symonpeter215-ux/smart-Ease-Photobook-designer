@@ -1804,6 +1804,64 @@ async def livepay_check_status(reference: str, user: Dict[str, Any] = Depends(re
         conn.close()
 
 
+# ---------- Safety net for card payments ----------
+# LivePay normally tells us about a finished payment (webhook), and the app asks while its payment window
+# is open. If the webhook never arrives and the customer closes the app, nothing else would ever ask, so a
+# paid customer could be left without their plan. Every few minutes the server asks LivePay itself about
+# card payments still marked Pending from the last few days.
+PENDING_RECHECK_SECONDS = 300
+PENDING_RECHECK_HOURS = 72
+
+
+async def recheck_pending_livepay() -> int:
+    """Asks LivePay about recent Pending card payments; grants paid ones, marks failed ones. Returns how many changed."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=PENDING_RECHECK_HOURS)).isoformat()
+    conn = get_db_connection()
+    changed = 0
+    try:
+        rows = conn.execute("""
+            SELECT transaction_reference, currency FROM transactions
+            WHERE is_verified = 0 AND payment_status = 'Pending' AND payment_provider = 'LivePay Card'
+              AND created_at >= ?
+            ORDER BY created_at DESC LIMIT 100
+        """, (cutoff,)).fetchall()
+        for row in rows:
+            ref = row["transaction_reference"]
+            lp = await livepay_transaction_status(ref, row["currency"] or "USD")
+            status = ((lp or {}).get("status") or "").lower()
+            if status in LIVEPAY_SUCCESS_STATUSES:
+                amount = (lp or {}).get("amount")
+                if activate_paid_license(conn, ref, float(amount) if amount not in (None, "") else None,
+                                         (lp or {}).get("currency"), "background-check"):
+                    changed += 1
+                    print(f"[LivePay] background-check confirmed {ref}")
+            elif status in LIVEPAY_FAILED_STATUSES:
+                _mark_failed(conn, ref, f"LivePay reported: {(lp or {}).get('message') or status}")
+                changed += 1
+    finally:
+        conn.close()
+    return changed
+
+
+async def _pending_payment_loop():
+    import asyncio
+    await asyncio.sleep(60)            # let the server finish starting
+    while True:
+        try:
+            await recheck_pending_livepay()
+        except Exception as e:         # never let the safety net stop the server
+            print(f"[LivePay] background-check error: {e}")
+        await asyncio.sleep(PENDING_RECHECK_SECONDS)
+
+
+@router.on_event("startup")
+async def _start_pending_payment_checks():
+    # Only on the live server: copies on a computer must never ask LivePay or change payments.
+    if os.environ.get("RENDER"):
+        import asyncio
+        asyncio.get_event_loop().create_task(_pending_payment_loop())
+
+
 # ---------- Whop ----------
 # Whop is a second way to pay. It feeds the same grant_subscription() path as LivePay, so licenses,
 # MongoDB sync and the apps' verify-license check are unchanged.
