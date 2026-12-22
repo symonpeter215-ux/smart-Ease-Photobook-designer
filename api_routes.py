@@ -39,6 +39,8 @@ from devices import (
     MAX_DEVICES, STALE_DAYS,
 )
 
+from license_signing import with_signature, public_key as license_public_key
+
 router = APIRouter(prefix="/api/v1")
 
 # Every admin-console endpoint takes this dependency; customer endpoints use require_user.
@@ -1429,7 +1431,8 @@ async def client_verify_license(payload: Dict[str, Any] = Body(default={}), user
     """
     product = (payload.get("product") or "photobook").lower()
     product = normalize_product(product)
-    lic = get_license_status(user["id"], user.get("email") or "", product=product)
+    lic = with_signature(get_license_status(user["id"], user.get("email") or "", product=product),
+                         user, product, payload.get("device_hostname"))
 
     try:
         record_presence_heartbeat(
@@ -3218,8 +3221,15 @@ async def auth_me(product: str = Query(default="photobook"), device: Optional[st
             "emailVerified": bool(user.get("email_verified")) or user.get("auth_provider") == "google",
             "emailVerificationRequired": email_verification_required(),
         },
-        "license": get_license_status(user["id"], user.get("email") or "", product=product),
+        "license": with_signature(get_license_status(user["id"], user.get("email") or "", product=product),
+                                  user, product, device),
     }
+
+
+@router.get("/license/public-key")
+async def api_license_public_key():
+    """The public half of the licence signing key (null: signing is off). Checked before an app is released."""
+    return {"publicKey": license_public_key()}
 
 
 @router.post("/auth/verify-email")
