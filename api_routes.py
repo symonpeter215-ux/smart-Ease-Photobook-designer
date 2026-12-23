@@ -1721,7 +1721,7 @@ async def card_checkout(payload: Dict[str, Any] = Body(...), user: Dict[str, Any
                 return_url=PAYMENT_RETURN_URL or None,
             )
         except HTTPException as e:
-            _mark_failed(conn, tx_ref, f"Checkout could not be created: {e.detail}")
+            _mark_failed(conn, tx_ref, f"Checkout could not be created: {getattr(e, 'provider_answer', None) or e.detail}")
             raise
 
         return {
@@ -2634,7 +2634,10 @@ async def google_auth_config():
 
 # ---------- Google sign-in for the web admin console ----------
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://smart-ease-photobook-designer.onrender.com").rstrip("/")
-ADMIN_GOOGLE_REDIRECT = f"{PUBLIC_BASE_URL}/api/v1/auth/google/callback"
+# Google shows this address's domain on its sign-in page, so use our own address (the one Ease Gallery already
+# has registered with Google) when it is set, not onrender.com.
+ADMIN_GOOGLE_REDIRECT = ("".join(os.environ.get("GALLERY_GOOGLE_REDIRECT", "").split())
+                         or f"{PUBLIC_BASE_URL}/api/v1/auth/google/callback")
 _admin_google_states: Dict[str, Dict[str, Any]] = {}
 _OAUTH_STATE_SECONDS = 900
 

@@ -29,11 +29,12 @@ ADMIN_EMAILS = {
     if e.strip()
 }
 
-LIVEPAY_API_KEY = (
+# A pasted key can pick up spaces or line breaks; LivePay then answers "Invalid API key".
+LIVEPAY_API_KEY = "".join((
     os.environ.get("LIVEPAY_API_KEY")
     or os.environ.get("LIVEPAY_WEB_KEY")
     or ""
-)
+).split())
 LIVEPAY_ACCOUNT_NUMBER = os.environ.get("LIVEPAY_ACCOUNT_NUMBER") or os.environ.get("LIVEPAY_MERCHANT_ID", "")
 # LivePay signs webhooks with the account's webhook secret.
 LIVEPAY_WEBHOOK_SECRET = os.environ.get("LIVEPAY_WEBHOOK_SECRET") or os.environ.get("LIVEPAY_SECRET_KEY", "")
@@ -233,7 +234,10 @@ async def livepay_create_card_checkout(reference: str, amount: float, email: str
         data = {"raw": resp.text}
     if resp.status_code >= 400 or not data.get("checkout_url"):
         print(f"[LivePay] card-collection failed ({resp.status_code}): {data}")
-        raise HTTPException(status_code=502, detail=data.get("error") or data.get("message") or "Could not start card checkout. Please try again.")
+        # 400, not 502: Ease Sync takes 502 for "server starting up" and repeats the request for over a minute.
+        err = HTTPException(status_code=400, detail=data.get("error") or data.get("message") or "Could not start card checkout. Please try again.")
+        err.provider_answer = f"LivePay HTTP {resp.status_code}: {' '.join(str(data).split())[:300]}"  # for the payment's notes
+        raise err
     return data
 
 
