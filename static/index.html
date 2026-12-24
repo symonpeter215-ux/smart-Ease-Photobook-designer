@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Smart Ease Subscription & Revenue Manager</title>
+  <title>Ease Admin</title>
   <!-- Installable app (Android / iPhone "Add to Home Screen") -->
   <link rel="manifest" href="/static/manifest.json">
   <meta name="theme-color" content="#0b0f19">
@@ -29,8 +29,7 @@
           </svg>
         </div>
         <div class="brand-info">
-          <h1>Smart Ease Subscription Manager</h1>
-          <span class="sub-title">Admin Console &bull; Ease Creative Suite</span>
+          <h1>Ease Admin</h1>
         </div>
       </div>
 
@@ -66,7 +65,7 @@
       <div class="header-right">
         <button class="btn btn-primary btn-sm" id="btnRecordPayment">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          Record Payment
+          Add payment
         </button>
       </div>
     </header>
@@ -86,17 +85,16 @@
             <span class="kpi-hint" id="kpiNewToday">&nbsp;</span>
           </button>
           <button type="button" class="kpi-card dash-kpi" data-go="users:active">
-            <span class="kpi-label">Paying customers</span>
+            <span class="kpi-label">Paying</span>
             <span class="kpi-value text-emerald" id="kpiWithPlan">-</span>
             <span class="kpi-hint" id="kpiOnlineNow">&nbsp;</span>
           </button>
           <button type="button" class="kpi-card dash-kpi" data-go="users:expiring_soon">
-            <span class="kpi-label">Plans ending in 7 days</span>
+            <span class="kpi-label">Ending in 7 days</span>
             <span class="kpi-value text-amber" id="kpiExpiringSoon">-</span>
-            <span class="kpi-hint">Remind them to renew</span>
           </button>
           <button type="button" class="kpi-card dash-kpi" data-go="revenue">
-            <span class="kpi-label">Earned this month</span>
+            <span class="kpi-label">This month</span>
             <span class="kpi-value text-teal" id="kpiMonthEarnings">-</span>
             <span class="kpi-hint" id="kpiTodayEarnings">&nbsp;</span>
           </button>
@@ -108,7 +106,7 @@
             <ul class="attention-list" id="attentionList"><li class="attention-empty">Loading…</li></ul>
           </div>
           <div class="card">
-            <div class="card-header"><h2 class="card-title">Plans in use</h2></div>
+            <div class="card-header"><h2 class="card-title">Plans</h2></div>
             <div class="table-responsive">
               <table class="data-table">
                 <thead><tr><th>Plan</th><th class="num">Paying</th><th class="num">Free</th></tr></thead>
@@ -121,7 +119,7 @@
 
         <div class="card chart-card">
           <div class="card-header flex-between">
-            <h2 class="card-title">Earnings by day</h2>
+            <h2 class="card-title">Earnings</h2>
             <div class="chart-controls flex-gap">
               <button class="btn btn-secondary btn-xs" id="btnPrevMonth" aria-label="Previous month">&larr;</button>
               <span class="current-month-display" id="chartMonthLabel">This month</span>
@@ -138,16 +136,16 @@
 
         <div class="card mt-20" id="cardRecentLogins">
           <div class="card-header flex-between">
-            <h2 class="card-title">Recent activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;"><span class="pulse-dot"></span> Live</span></h2>
-            <button class="btn btn-link btn-sm" id="btnViewAllTxns">All payments &rarr;</button>
+            <h2 class="card-title">Activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;"><span class="pulse-dot"></span> Live</span></h2>
+            <button class="btn btn-link btn-sm" id="btnViewAllTxns">Payments &rarr;</button>
           </div>
           <div class="table-responsive">
             <table class="data-table activity-table">
-              <thead><tr><th>When</th><th>Customer</th><th>What happened</th><th>Details</th></tr></thead>
+              <thead><tr><th>When</th><th>Customer</th><th>What</th><th>Details</th></tr></thead>
               <tbody id="activityBody"><tr><td colspan="4" class="text-center text-muted">Loading…</td></tr></tbody>
             </table>
           </div>
-          <div class="table-footer"><span class="text-hint">Times are Uganda time. Click a row to open the customer.</span></div>
+          <div class="table-footer"><span class="text-hint">Uganda time</span></div>
         </div>
       </section>
 
@@ -158,25 +156,48 @@
         <div id="gmailCard" class="card settings-card">
           <div class="settings-row">
             <div style="min-width:0;">
-              <h2 class="card-title">Password reset emails</h2>
+              <h2 class="card-title">Gmail</h2>
               <div class="text-hint" id="gmailStatusText">Checking…</div>
             </div>
             <div class="flex-gap">
               <button class="btn btn-primary btn-sm" id="btnGmailConnect" onclick="connectGmail()">Connect Gmail</button>
-              <button class="btn btn-secondary btn-sm" id="btnGmailTest" onclick="testGmail()" style="display:none;">Send test email</button>
+              <button class="btn btn-secondary btn-sm" id="btnGmailTest" onclick="testGmail()" style="display:none;">Test</button>
               <button class="btn btn-secondary btn-sm" id="btnGmailDisconnect" onclick="disconnectGmail()" style="display:none;">Disconnect</button>
             </div>
           </div>
         </div>
 
+        <div id="customerMailCard" class="card settings-card">
+          <div class="settings-row">
+            <div style="min-width:0;">
+              <h2 class="card-title">Email all customers</h2>
+              <div class="text-hint" id="customerMailStatus">Checking…</div>
+            </div>
+            <div class="flex-gap">
+              <button class="btn btn-primary btn-sm" id="btnCustomerMailNew" onclick="toggleCustomerMailForm(true)">Write email</button>
+            </div>
+          </div>
+          <form id="customerMailForm" style="display:none;flex-direction:column;gap:8px;margin-top:12px;" onsubmit="startCustomerMail(event)">
+            <input id="customerMailSubject" class="text-input" placeholder="Subject" maxlength="150" required>
+            <textarea id="customerMailText" class="text-input" rows="9" maxlength="5000" placeholder="Message" required></textarea>
+            <input id="customerMailUrl" class="text-input" type="url" placeholder="Button link (optional)" value="https://easecreativesuite.com/">
+            <div class="text-hint">Name and unsubscribe link are added. 450 a day.</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCustomerMailTest" onclick="testCustomerMail()">Test to me</button>
+              <button type="submit" class="btn btn-primary btn-sm">Send to all</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="toggleCustomerMailForm(false)">Cancel</button>
+            </div>
+          </form>
+        </div>
+
         <div id="releaseMailCard" class="card settings-card">
           <div class="settings-row">
             <div style="min-width:0;">
-              <h2 class="card-title">New version emails</h2>
+              <h2 class="card-title">Announce an update</h2>
               <div class="text-hint" id="releaseMailStatus">Checking…</div>
             </div>
             <div class="flex-gap">
-              <button class="btn btn-primary btn-sm" id="btnReleaseMailNew" onclick="toggleReleaseMailForm(true)">Email customers about an update</button>
+              <button class="btn btn-primary btn-sm" id="btnReleaseMailNew" onclick="toggleReleaseMailForm(true)">Write email</button>
               <button class="btn btn-secondary btn-sm" id="btnReleaseMailContinue" onclick="continueReleaseMail()" style="display:none;">Send the rest</button>
             </div>
           </div>
@@ -190,13 +211,12 @@
                 <option>Ease Sync</option>
                 <option>Ease Download</option>
               </select>
-              <input id="releaseMailVersion" class="text-input" placeholder="New version, e.g. 1.4" required style="width:180px;">
+              <input id="releaseMailVersion" class="text-input" placeholder="Version" required style="width:180px;">
             </div>
-            <textarea id="releaseMailNotes" class="text-input" rows="3" placeholder="What's new (one point per line)"></textarea>
+            <textarea id="releaseMailNotes" class="text-input" rows="3" placeholder="What's new, one per line"></textarea>
             <input id="releaseMailUrl" class="text-input" type="url" required value="https://easecreativesuite.com/">
-            <div class="text-hint">Goes to every customer with a confirmed email who hasn't unsubscribed, from your connected Gmail, up to 450 a day.</div>
             <div style="display:flex;gap:8px;">
-              <button type="submit" class="btn btn-primary btn-sm">Send emails</button>
+              <button type="submit" class="btn btn-primary btn-sm">Send to all</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="toggleReleaseMailForm(false)">Cancel</button>
             </div>
           </form>
@@ -215,11 +235,11 @@
             <div class="flex-gap">
               <button class="btn btn-secondary btn-sm" id="btnExportUsersCsv">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                Export CSV
+                Export
               </button>
               <button class="btn btn-primary btn-sm" id="btnAddUserModal">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                Add Customer
+                Add
               </button>
             </div>
           </div>
@@ -228,19 +248,18 @@
           <div class="filters-bar">
             <div class="search-box">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input type="text" id="userSearchInput" placeholder="Search name or email…">
+              <input type="text" id="userSearchInput" placeholder="Search…">
             </div>
 
             <div class="filter-item">
-              <label for="filterShow">Show:</label>
-              <select id="filterShow" class="select-control">
-                <option value="all">Everyone</option>
-                <option value="active">Paying now</option>
-                <option value="free_access">Free access</option>
-                <option value="expiring_soon">Plan ending in 7 days</option>
-                <option value="expired">Plan ended</option>
-                <option value="free">Never had a plan</option>
-                <option value="online">Using an app now</option>
+                            <select id="filterShow" aria-label="Show" class="select-control">
+                <option value="all">All</option>
+                <option value="active">Paying</option>
+                <option value="free_access">Free</option>
+                <option value="expiring_soon">Ending in 7 days</option>
+                <option value="expired">Ended</option>
+                <option value="free">No plan</option>
+                <option value="online">Online</option>
               </select>
             </div>
           </div>
@@ -259,13 +278,12 @@
                 </tr>
               </thead>
               <tbody id="usersTableBody">
-                <tr><td colspan="6" class="text-center text-muted">Loading customers…</td></tr>
+                <tr><td colspan="6" class="text-center text-muted">Loading…</td></tr>
               </tbody>
             </table>
           </div>
           <div class="table-footer flex-between">
             <span class="text-muted" id="userCountSummary">&nbsp;</span>
-            <span class="text-hint">Click a customer to open them</span>
           </div>
         </div>
       </section>
@@ -277,22 +295,10 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">Plans</h2>
-            <p class="card-subtitle">What customers can buy, with how many have each plan</p>
           </div>
 
           <div class="packages-grid" id="packagesGrid">
             <!-- Rendered dynamically by app.js -->
-          </div>
-
-          <div class="info-alert mt-24">
-            <div class="alert-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-            </div>
-            <div class="alert-content">
-              <strong>Admin Configuration Rules:</strong>
-              Package prices can be updated directly from this console without touching source code.
-              <strong>Lifetime Pro</strong> is permanently configured as a one-time purchase with permanent license access and will never be billed as a recurring subscription.
-            </div>
           </div>
         </div>
       </section>
@@ -306,21 +312,19 @@
             <h2 class="card-title">Subscriptions</h2>
             <div class="flex-gap align-center flex-wrap">
               <div class="filter-item">
-                <label for="filterSubStatus">Show:</label>
-                <select id="filterSubStatus" class="select-control">
-                  <option value="running">Running now</option>
+                                <select id="filterSubStatus" aria-label="Status" class="select-control">
+                  <option value="running">Running</option>
                   <option value="soon">Ending in 7 days</option>
                   <option value="ended">Ended</option>
                   <option value="cancelled">Cancelled</option>
-                  <option value="all">Everything</option>
+                  <option value="all">All</option>
                 </select>
               </div>
               <div class="filter-item">
-                <label for="filterSubAccessType">Kind:</label>
-                <select id="filterSubAccessType" class="select-control">
+                                <select id="filterSubAccessType" aria-label="Paid or free" class="select-control">
                   <option value="all">Paid and free</option>
-                  <option value="paid">Paid only</option>
-                  <option value="free">Free access only</option>
+                  <option value="paid">Paid</option>
+                  <option value="free">Free</option>
                 </select>
               </div>
             </div>
@@ -346,7 +350,6 @@
           </div>
           <div class="table-footer flex-between">
             <span class="text-muted" id="subCountSummary">&nbsp;</span>
-            <span class="text-hint">Click a customer to open them</span>
           </div>
         </div>
       </section>
@@ -359,31 +362,27 @@
           <div class="card-header flex-between flex-wrap gap-12">
             <h2 class="card-title">Earnings</h2>
             <div class="flex-gap align-center">
-              <label for="monthlyMonthPicker" class="date-label">Month:</label>
-              <input type="month" id="monthlyMonthPicker" class="date-control">
+              <input type="month" id="monthlyMonthPicker" aria-label="Month" class="date-control">
             </div>
           </div>
           <div class="card-body">
             <div class="kpi-grid dash-kpis">
               <div class="kpi-card dash-kpi">
-                <span class="kpi-label">Money received</span>
+                <span class="kpi-label">Received</span>
                 <span class="kpi-value text-teal" id="earnTotal">-</span>
                 <span class="kpi-hint" id="earnCount">&nbsp;</span>
               </div>
               <div class="kpi-card dash-kpi">
-                <span class="kpi-label">Customers who paid</span>
+                <span class="kpi-label">Customers</span>
                 <span class="kpi-value" id="earnPayers">-</span>
-                <span class="kpi-hint">in this month</span>
               </div>
               <div class="kpi-card dash-kpi">
                 <span class="kpi-label">Refunds</span>
                 <span class="kpi-value text-red" id="earnRefunds">-</span>
-                <span class="kpi-hint">already taken off</span>
               </div>
               <div class="kpi-card dash-kpi">
-                <span class="kpi-label">Free access given</span>
+                <span class="kpi-label">Free</span>
                 <span class="kpi-value text-muted" id="earnFree">-</span>
-                <span class="kpi-hint">not counted as money</span>
               </div>
             </div>
             <div class="dash-two" style="margin-bottom:0;">
@@ -397,7 +396,7 @@
                 </div>
               </div>
               <div>
-                <h4 class="cust-heading">By how they paid</h4>
+                <h4 class="cust-heading">By method</h4>
                 <div class="table-responsive">
                   <table class="data-table">
                     <thead><tr><th>Method</th><th class="num">Payments</th><th class="num">Amount</th></tr></thead>
@@ -414,10 +413,10 @@
             <h3 class="card-title" id="earnPaymentsTitle">Payments</h3>
             <select id="filterTxProvider" class="select-control">
               <option value="paid">Paid</option>
-              <option value="pending">Not finished</option>
+              <option value="pending">Unfinished</option>
               <option value="failed">Failed</option>
-              <option value="free">Free access</option>
-              <option value="all">Everything</option>
+              <option value="free">Free</option>
+              <option value="all">All</option>
             </select>
           </div>
           <div class="table-responsive">
@@ -430,7 +429,7 @@
               </tbody>
             </table>
           </div>
-          <div class="table-footer"><span class="text-hint">Only finished, real payments count as money. Times are Uganda time.</span></div>
+          <div class="table-footer"><span class="text-hint">Uganda time</span></div>
         </div>
       </section>
 
@@ -444,7 +443,7 @@
     <div class="modal-card modal-lg">
       <div class="modal-header flex-between">
         <div>
-          <h3 class="modal-title" id="mudUserName">Customer Profile</h3>
+          <h3 class="modal-title" id="mudUserName">Customer</h3>
           <span class="text-muted" id="mudAccountBadge">SE-00000</span>
         </div>
         <button class="modal-close" id="btnCloseUserDetail">&times;</button>
@@ -461,48 +460,48 @@
   <div class="modal-backdrop" id="modalRecordPayment">
     <div class="modal-card">
       <div class="modal-header flex-between">
-        <h3 class="modal-title">Record Payment &amp; Subscription</h3>
+        <h3 class="modal-title">Add payment</h3>
         <button class="modal-close" id="btnCloseRecordPayment">&times;</button>
       </div>
       <form id="formRecordPayment" class="modal-body">
         <div class="form-group">
-          <label>Customer:</label>
+          <label>Customer</label>
           <select id="payUserSelect" class="select-control w-100" required>
-            <option value="">Select customer...</option>
+            <option value="">Choose…</option>
           </select>
         </div>
         <div class="form-group">
-          <label>Package / License:</label>
+          <label>Plan</label>
           <select id="payPackageSelect" class="select-control w-100" required>
             <option value="pkg_photobook">Ease Photobook Studio</option>
             <option value="pkg_bundle">Ease Photobook Studio + Ease Select</option>
             <option value="pkg_ease_select">Ease Select</option>
-            <option value="pkg_lifetime">Lifetime Pro (lifetime, no days needed)</option>
+            <option value="pkg_lifetime">Lifetime Pro</option>
           </select>
         </div>
         <div class="form-group">
-          <label>Access Type:</label>
+          <label>Type</label>
           <select id="payProviderSelect" class="select-control w-100">
-            <option value="Admin Grant">Free access (admin grant)</option>
-            <option value="Manual">Payment received (bank / cash)</option>
-            <option value="LivePay Card">Payment received (LivePay card)</option>
+            <option value="Admin Grant">Free</option>
+            <option value="Manual">Bank / cash</option>
+            <option value="LivePay Card">LivePay card</option>
           </select>
         </div>
         <div class="form-group">
-          <label>Days of Access:</label>
-          <input type="number" min="1" max="3650" step="1" id="payDaysInput" class="text-input w-100" value="30" placeholder="Leave empty only for Lifetime packages">
+          <label>Days</label>
+          <input type="number" min="1" max="3650" step="1" id="payDaysInput" class="text-input w-100" value="30" placeholder="Empty for Lifetime only">
         </div>
         <div class="form-group">
-          <label>Amount Paid (USD):</label>
+          <label>Amount (USD)</label>
           <input type="number" step="0.01" min="0" id="payAmountInput" class="text-input w-100" value="0">
         </div>
         <div class="form-group">
-          <label>Transaction Reference:</label>
-          <input type="text" id="payRefInput" class="text-input w-100" placeholder="e.g. ch_3Pz... or manual note">
+          <label>Reference</label>
+          <input type="text" id="payRefInput" class="text-input w-100" placeholder="Optional">
         </div>
         <div class="modal-footer flex-end flex-gap mt-16">
           <button type="button" class="btn btn-secondary" id="btnCancelPayment">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save &amp; Grant Access</button>
+          <button type="submit" class="btn btn-primary">Save</button>
         </div>
       </form>
     </div>
@@ -514,34 +513,34 @@
   <div class="modal-backdrop" id="modalAddUser">
     <div class="modal-card">
       <div class="modal-header flex-between">
-        <h3 class="modal-title">Register New Customer</h3>
+        <h3 class="modal-title">Add customer</h3>
         <button class="modal-close" id="btnCloseAddUser">&times;</button>
       </div>
       <form id="formAddUser" class="modal-body">
         <div class="form-group">
-          <label>Customer Full Name *</label>
-          <input type="text" id="addFullName" class="text-input w-100" required placeholder="e.g. John Doe">
+          <label>Name</label>
+          <input type="text" id="addFullName" class="text-input w-100" required placeholder="">
         </div>
         <div class="form-group">
-          <label>Email Address</label>
-          <input type="email" id="addEmail" class="text-input w-100" placeholder="e.g. john@studio.com">
+          <label>Email</label>
+          <input type="email" id="addEmail" class="text-input w-100" placeholder="">
         </div>
         <div class="form-group">
-          <label>Smart Ease Account ID (Optional)</label>
-          <input type="text" id="addAccountId" class="text-input w-100" placeholder="Leave blank to auto-generate">
+          <label>Account ID</label>
+          <input type="text" id="addAccountId" class="text-input w-100" placeholder="Automatic">
         </div>
         <div class="form-group">
-          <label>Initial Product</label>
+          <label>App</label>
           <select id="addProductOwned" class="select-control w-100">
             <option value="Ease Photobook Studio">Ease Photobook Studio</option>
             <option value="Ease Select">Ease Select</option>
-            <option value="Both products">Both Products</option>
-            <option value="None">None (Unlicensed / Free)</option>
+            <option value="Both products">Both</option>
+            <option value="None">None</option>
           </select>
         </div>
         <div class="modal-footer flex-end flex-gap mt-16">
           <button type="button" class="btn btn-secondary" id="btnCancelAddUser">Cancel</button>
-          <button type="submit" class="btn btn-primary">Create Customer</button>
+          <button type="submit" class="btn btn-primary">Add</button>
         </div>
       </form>
     </div>
@@ -553,26 +552,26 @@
   <div class="modal-backdrop" id="modalEditPackage">
     <div class="modal-card">
       <div class="modal-header flex-between">
-        <h3 class="modal-title">Edit Package Pricing</h3>
+        <h3 class="modal-title">Edit plan</h3>
         <button class="modal-close" id="btnCloseEditPackage">&times;</button>
       </div>
       <form id="formEditPackage" class="modal-body">
         <input type="hidden" id="editPkgId">
         <div class="form-group">
-          <label>Package Name:</label>
+          <label>Name</label>
           <input type="text" id="editPkgName" class="text-input w-100" required>
         </div>
         <div class="form-group">
-          <label>Price (USD):</label>
+          <label>Price (USD)</label>
           <input type="number" step="0.01" id="editPkgPrice" class="text-input w-100" required>
         </div>
         <div class="form-group">
-          <label>Description:</label>
+          <label>Description</label>
           <textarea id="editPkgDesc" class="text-input w-100" rows="3"></textarea>
         </div>
         <div class="modal-footer flex-end flex-gap mt-16">
           <button type="button" class="btn btn-secondary" id="btnCancelEditPackage">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Changes</button>
+          <button type="submit" class="btn btn-primary">Save</button>
         </div>
       </form>
     </div>
@@ -581,6 +580,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.4"></script>
+  <script src="/static/app.js?v=3.5"></script>
 </body>
 </html>

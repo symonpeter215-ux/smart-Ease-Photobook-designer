@@ -6,6 +6,9 @@ sends it in the background to every customer with a confirmed email who hasn't u
 DAILY_LIMIT a day (a normal Gmail account allows about 500 and password reset codes need some room).
 When the day's limit is reached the campaign waits; the admin presses "Send the rest" on a later day.
 Progress is stored in app_settings (MongoDB and SQLite) so a server restart doesn't lose it.
+
+The same sender also carries free-text messages to all customers (kind "message": subject, text, optional
+link). Only one campaign runs at a time, and both kinds share the daily limit and the unsubscribe list.
 """
 
 import hashlib
@@ -140,7 +143,42 @@ def unsubscribe(user_id: str, token: str) -> bool:
 
 # ---------- The email ----------
 
+def label(campaign: Dict[str, Any]) -> str:
+    """What the console calls this campaign: the subject of a message, or the app and version."""
+    if campaign.get("kind") == "message":
+        return campaign["subject"]
+    return f"{campaign['app']} {campaign['version']}"
+
+
+def _custom_message(campaign: Dict[str, Any], person: Dict[str, str]):
+    """A message the admin wrote. Blank lines separate paragraphs; the text is always escaped."""
+    unsub = f"{campaign['server']}/api/v1/email/unsubscribe?u={person['id']}&t={unsubscribe_token(person['id'])}"
+    first = (person["name"] or "").split(" ")[0]
+    greeting = f"Hi {first}," if first else "Hi,"
+    text = campaign["text"].replace("\r\n", "\n").strip()
+    url = campaign.get("url") or ""
+    plain = (f"{greeting}\n\n{text}\n\n" + (f"{url}\n\n" if url else "")
+             + f"Ease Creative Suite\n\nDon't want these emails? Unsubscribe: {unsub}\n")
+    paragraphs = "".join("<p>" + html.escape(p.strip()).replace("\n", "<br>") + "</p>"
+                         for p in text.split("\n\n") if p.strip())
+    button = (f'<p style="margin:24px 0;"><a href="{html.escape(url)}" style="background:#0284c7;color:#ffffff;'
+              f'padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Open Ease Creative Suite</a></p>'
+              if url else "")
+    body = f"""<div style="font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:0 auto;color:#1f2937;line-height:1.5;">
+  <p>{html.escape(greeting)}</p>
+  {paragraphs}
+  {button}
+  <p>Ease Creative Suite</p>
+  <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0 12px;">
+  <p style="font-size:12px;color:#9ca3af;">You're getting this because you have a Smart Ease account.
+    <a href="{html.escape(unsub)}" style="color:#9ca3af;">Unsubscribe from these emails</a>.</p>
+</div>"""
+    return campaign["subject"], plain, body, unsub
+
+
 def _message(campaign: Dict[str, Any], person: Dict[str, str]):
+    if campaign.get("kind") == "message":
+        return _custom_message(campaign, person)
     app = campaign["app"]
     version = campaign["version"]
     url = campaign["url"]
@@ -186,16 +224,39 @@ def status() -> Dict[str, Any]:
         sent = set(campaign.get("sent") or [])
         remaining = sum(1 for p in recipients() if p["email"] not in sent)
         out["campaign"] = {k: campaign.get(k) for k in ("app", "version", "notes", "url", "createdAt")}
+        out["campaign"]["label"] = label(campaign)
         out["campaign"].update(sent=len(sent), failed=len(campaign.get("failed") or []), remaining=remaining)
     return out
 
 
 def start(app: str, version: str, notes: str, url: str, server: str, replace: bool = False) -> Dict[str, Any]:
+    return _start({"app": app, "version": version, "notes": notes, "url": url, "server": server.rstrip("/")}, replace)
+
+
+def start_message(subject: str, text: str, url: str, server: str, replace: bool = False) -> Dict[str, Any]:
+    return _start({"kind": "message", "subject": subject, "text": text, "url": url, "server": server.rstrip("/")}, replace)
+
+
+def send_test(subject: str, text: str, url: str, server: str, to: Dict[str, str]) -> bool:
+    """Sends the message to one person only (the admin); starts nothing and counts nobody as emailed."""
+    if not gmail_sender.is_configured():
+        raise ValueError("Connect Gmail first; emails are sent from it.")
+    campaign = {"kind": "message", "subject": subject, "text": text, "url": url, "server": server.rstrip("/")}
+    subject, plain, body, unsub = _message(campaign, to)
+    return gmail_sender.send(to["email"], subject, plain, body, headers={"List-Unsubscribe": f"<{unsub}>"})
+
+
+def _start(campaign: Dict[str, Any], replace: bool) -> Dict[str, Any]:
+    # Checked before anything is stored, so a refused start never replaces the saved campaign.
+    if not gmail_sender.is_configured():
+        raise ValueError("Connect Gmail first; emails are sent from it.")
+    if _sending["active"]:
+        raise ValueError("Emails are being sent right now. Wait until they finish.")
     state = _state()
     old = state.get("campaign")
     if old and not replace and not _finished(old):
-        raise ValueError(f"The emails for {old['app']} {old['version']} haven't all gone out yet. Send the rest, or start the new one anyway.")
-    state["campaign"] = {"app": app, "version": version, "notes": notes, "url": url, "server": server.rstrip("/"),
+        raise ValueError(f"The emails for {label(old)} haven't all gone out yet. Send the rest, or start the new one anyway.")
+    state["campaign"] = {**campaign,
                          "createdAt": datetime.now(timezone.utc).isoformat(), "sent": [], "failed": []}
     _write_setting(_STATE_KEY, state)
     return continue_sending()

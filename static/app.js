@@ -57,12 +57,12 @@ function showAdminLogin(message) {
   overlay.innerHTML = `
     <form id="adminLoginForm" style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:24px;width:100%;max-width:360px;color:#e2e8f0;font-family:inherit;display:flex;flex-direction:column;gap:12px;">
       <h2 style="margin:0;font-size:18px;">Admin sign in</h2>
-      <p style="margin:0;font-size:13px;color:#94a3b8;">Sign in with your Smart Ease administrator account.</p>
+      
       <a href="${API_BASE}/api/v1/auth/google/admin-start?back=${encodeURIComponent(API_BASE || location.origin)}" style="display:flex;align-items:center;justify-content:center;gap:10px;padding:10px;border-radius:8px;background:#fff;color:#1f1f1f;font-weight:700;text-decoration:none;">
         <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.8 6C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.3.8-4.7l-7.8-6C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>
         Continue with Google
       </a>
-      <p style="margin:0;font-size:12px;color:#64748b;text-align:center;">or use email and password</p>
+      <p style="margin:0;font-size:12px;color:#64748b;text-align:center;">or</p>
       <input id="adminLoginEmail" type="email" placeholder="Email" autocomplete="username" required style="padding:10px;border-radius:8px;border:1px solid #334155;background:#020617;color:#fff;">
       <input id="adminLoginPassword" type="password" placeholder="Password" autocomplete="current-password" required style="padding:10px;border-radius:8px;border:1px solid #334155;background:#020617;color:#fff;">
       <div id="adminLoginError" style="font-size:13px;color:#fca5a5;${message ? '' : 'display:none;'}">${message || ''}</div>
@@ -143,7 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadGmailStatus();
   loadReleaseMailStatus();
   if (window._gmailResult.connected || window._gmailResult.error) switchTab('settings');
-  if (window._gmailResult.connected) showToast(`Gmail connected: ${escapeHtml(window._gmailResult.connected)}. Reset codes now go out from it.`, 'success');
+  if (window._gmailResult.connected) showToast(`Gmail connected: ${escapeHtml(window._gmailResult.connected)}`, 'success');
   if (window._gmailResult.error) showToast(escapeHtml(window._gmailResult.error), 'error');
 });
 
@@ -156,13 +156,13 @@ async function loadGmailStatus() {
     if (!res.ok) return;
     const s = await res.json();
     text.textContent = s.connected
-      ? `Sent from ${s.email}. Customers can reset forgotten passwords themselves.`
-      : 'Not connected. Connect your Gmail so customers can reset forgotten passwords themselves.';
+      ? s.email
+      : 'Not connected';
     document.getElementById('btnGmailConnect').textContent = s.connected ? 'Reconnect' : 'Connect Gmail';
     document.getElementById('btnGmailTest').style.display = s.connected ? '' : 'none';
     document.getElementById('btnGmailDisconnect').style.display = s.connected ? '' : 'none';
   } catch (_) {
-    text.textContent = 'Could not check the email status.';
+    text.textContent = 'Could not check';
   }
 }
 
@@ -182,14 +182,14 @@ async function testGmail() {
     const res = await fetch('/api/v1/admin/gmail/test', { method: 'POST' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || 'Test email failed');
-    showToast(`Test email sent to ${escapeHtml(data.sentTo)}. Check your inbox.`, 'success');
+    showToast(`Sent to ${escapeHtml(data.sentTo)}`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
 }
 
 async function disconnectGmail() {
-  if (!confirm('Disconnect Gmail? Customers will no longer be able to reset forgotten passwords themselves.')) return;
+  if (!confirm('Disconnect Gmail? Password resets will stop working.')) return;
   await fetch('/api/v1/admin/gmail/disconnect', { method: 'POST' });
   loadGmailStatus();
 }
@@ -206,20 +206,24 @@ async function loadReleaseMailStatus() {
     const s = await res.json();
     const c = s.campaign;
     let line;
-    if (!s.gmailConnected) line = 'Connect Gmail above first; update emails are sent from it.';
-    else if (!c) line = `${s.recipients} customers with a confirmed email will get it.`;
-    else if (s.sending) line = `Sending ${escapeHtml(c.app)} ${escapeHtml(c.version)}: ${c.sent} sent, ${c.remaining} to go…`;
-    else if (c.remaining > 0) line = `${escapeHtml(c.app)} ${escapeHtml(c.version)}: ${c.sent} sent, ${c.remaining} still to send`
-      + (s.sentToday >= s.dailyLimit ? ` (today's limit of ${s.dailyLimit} reached, send the rest tomorrow).` : '.');
-    else line = `Last update email: ${escapeHtml(c.app)} ${escapeHtml(c.version)}, sent to ${c.sent - c.failed} customers`
-      + (c.failed ? ` (${c.failed} could not be delivered).` : '.');
+    if (!s.gmailConnected) line = 'Connect Gmail first';
+    else if (!c) line = `${s.recipients} customers`;
+    else if (s.sending) line = `Sending ${escapeHtml(c.label)}: ${c.sent} sent, ${c.remaining} to go…`;
+    else if (c.remaining > 0) line = `${escapeHtml(c.label)}: ${c.sent} sent, ${c.remaining} left`
+      + (s.sentToday >= s.dailyLimit ? ` (daily limit, send the rest tomorrow)` : '');
+    else line = `Last: ${escapeHtml(c.label)}, ${c.sent - c.failed} sent`
+      + (c.failed ? `, ${c.failed} failed` : '');
     text.innerHTML = line;
+    // The "Email all customers" card uses the same sender.
+    _customerMailCount = s.recipients;
+    document.getElementById('customerMailStatus').textContent = s.gmailConnected
+      ? `${s.recipients} customers` : 'Connect Gmail first';
     document.getElementById('btnReleaseMailContinue').style.display =
       c && !s.sending && c.remaining > 0 && s.sentToday < s.dailyLimit ? '' : 'none';
     clearTimeout(_releaseMailTimer);
     if (s.sending) _releaseMailTimer = setTimeout(loadReleaseMailStatus, 4000);
   } catch (_) {
-    text.textContent = 'Could not check the update emails.';
+    text.textContent = 'Could not check';
   }
 }
 
@@ -237,7 +241,7 @@ async function startReleaseMail(event, replace = false) {
     url: document.getElementById('releaseMailUrl').value.trim(),
     replace
   };
-  if (!replace && !confirm(`Email customers that ${body.app} ${body.version} is out?`)) return;
+  if (!replace && !confirm(`Tell all customers ${body.app} ${body.version} is out?`)) return;
   try {
     const res = await fetch('/api/v1/admin/release-email/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -249,7 +253,62 @@ async function startReleaseMail(event, replace = false) {
     }
     if (!res.ok) throw new Error(data.detail || 'Could not start the emails');
     toggleReleaseMailForm(false);
-    showToast('Update emails are going out.', 'success');
+    showToast('Sending', 'success');
+  } catch (err) {
+    showToast(escapeHtml(err.message), 'error');
+  }
+  loadReleaseMailStatus();
+}
+
+// A message the admin writes, to every customer.
+let _customerMailCount = 0;
+
+function toggleCustomerMailForm(show) {
+  document.getElementById('customerMailForm').style.display = show ? 'flex' : 'none';
+  document.getElementById('btnCustomerMailNew').style.display = show ? 'none' : '';
+}
+
+function customerMailBody() {
+  return {
+    subject: document.getElementById('customerMailSubject').value.trim(),
+    message: document.getElementById('customerMailText').value,
+    url: document.getElementById('customerMailUrl').value.trim()
+  };
+}
+
+async function testCustomerMail() {
+  if (!document.getElementById('customerMailForm').reportValidity()) return;
+  const btn = document.getElementById('btnCustomerMailTest');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/v1/admin/customer-email/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(customerMailBody())
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Could not send the test');
+    showToast(`Sent to ${escapeHtml(data.sentTo)} only`, 'success');
+  } catch (err) {
+    showToast(escapeHtml(err.message), 'error');
+  }
+  btn.disabled = false;
+}
+
+async function startCustomerMail(event, replace = false) {
+  if (event) event.preventDefault();
+  const body = { ...customerMailBody(), replace };
+  if (!replace && !confirm(`Send "${body.subject}" to ${_customerMailCount} customers? This can't be undone.`)) return;
+  try {
+    const res = await fetch('/api/v1/admin/customer-email/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && !replace && /haven't all gone out/.test(data.detail || '')) {
+      if (confirm(`${data.detail}\n\nStart the new one anyway?`)) return startCustomerMail(null, true);
+      return;
+    }
+    if (!res.ok) throw new Error(data.detail || 'Could not start the emails');
+    toggleCustomerMailForm(false);
+    showToast('Sending', 'success');
   } catch (err) {
     showToast(escapeHtml(err.message), 'error');
   }
@@ -261,7 +320,7 @@ async function continueReleaseMail() {
     const res = await fetch('/api/v1/admin/release-email/continue', { method: 'POST' });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || 'Could not continue');
-    showToast('Sending the rest of the update emails.', 'success');
+    showToast('Sending the rest', 'success');
   } catch (err) {
     showToast(escapeHtml(err.message), 'error');
   }
@@ -446,10 +505,10 @@ function planSummary(u) {
 function planStatusBadge(status) {
   return {
     active: '<span class="badge badge-active">Paying</span>',
-    free: '<span class="badge badge-blue">Free access</span>',
+    free: '<span class="badge badge-blue">Free</span>',
     soon: '<span class="badge badge-warning">Ends soon</span>',
     ended: '<span class="badge badge-danger">Ended</span>',
-    pending: '<span class="badge badge-warning">Payment not finished</span>',
+    pending: '<span class="badge badge-warning">Unfinished</span>',
     none: '<span class="badge badge-neutral">No plan</span>'
   }[status] || '<span class="badge badge-neutral">-</span>';
 }
@@ -517,9 +576,9 @@ async function loadDashboardData() {
     const todayTotal = real.filter(t => isTodayUG(t.transaction_date)).reduce((s, t) => s + paidAmount(t), 0);
 
     setText('kpiTotalUsers', users.length || m.total_registered_users || 0);
-    setText('kpiNewToday', newToday.length ? `${newToday.length} new today` : 'None new today');
+    setText('kpiNewToday', newToday.length ? `${newToday.length} new today` : '');
     setText('kpiWithPlan', paying.length);
-    setText('kpiOnlineNow', `${freeOnly ? `+${freeOnly} with free access · ` : ''}${online.length} using an app now`);
+    setText('kpiOnlineNow', `${freeOnly ? `${freeOnly} free · ` : ''}${online.length} online`);
     setText('kpiExpiringSoon', users.filter(u => planSummary(u).status === 'soon').length);
     setText('kpiMonthEarnings', fmtUSD(monthTotal));
     setText('kpiTodayEarnings', `Today: ${fmtUSD(todayTotal)}`);
@@ -555,19 +614,19 @@ function renderAttention(newToday) {
     const what = `${fmtUSD(t.amount)} for ${escapeHtml(t.product_or_package || 'a plan')}`;
     if (t.payment_status === 'Failed' && ageDays <= 7) {
       items.push({ order: 2, user: t.user_id, tone: 'red',
-        html: `Payment failed: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
+        html: `Failed: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
     } else if (t.payment_status === 'Pending' && ageDays <= 3) {
       items.push({ order: 3, user: t.user_id, tone: 'amber',
-        html: `Payment not finished: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
+        html: `Unfinished: <strong>${who}</strong>, ${what} <span class="text-muted">(${escapeHtml(fmtWhen(t.transaction_date))})</span>` });
     }
   });
   (newToday || []).forEach(u => {
     items.push({ order: 4, user: u.id, tone: 'blue',
-      html: `New customer: <strong>${escapeHtml(u.full_name || u.email)}</strong> <span class="text-muted">${escapeHtml(u.email || '')}</span>` });
+      html: `New: <strong>${escapeHtml(u.full_name || u.email)}</strong> <span class="text-muted">${escapeHtml(u.email || '')}</span>` });
   });
 
   if (!items.length) {
-    list.innerHTML = '<li class="attention-empty">Nothing needs your attention right now.</li>';
+    list.innerHTML = '<li class="attention-empty">Nothing</li>';
     return;
   }
   items.sort((a, b) => a.order - b.order);
@@ -597,19 +656,19 @@ function renderPlansInUse(withPlan) {
   const rows = Object.entries(counts).sort((a, b) => (b[1].paid - a[1].paid) || (b[1].free - a[1].free));
   body.innerHTML = rows.length
     ? rows.map(([name, c]) => `<tr><td>${escapeHtml(name)}</td><td class="num"><strong>${c.paid}</strong></td><td class="num text-muted">${c.free || '-'}</td></tr>`).join('')
-    : '<tr><td colspan="3" class="text-center text-muted">No customer has a plan right now.</td></tr>';
+    : '<tr><td colspan="3" class="text-center text-muted">None</td></tr>';
 }
 
 function renderOnlineByApp(online) {
   const box = byId('onlineByApp');
   if (!box) return;
   if (!online.length) {
-    box.textContent = 'Nobody is using an app right now.';
+    box.textContent = 'Nobody online';
     return;
   }
   const counts = {};
   online.forEach(u => { const a = appShort(u.last_app) || 'An app'; counts[a] = (counts[a] || 0) + 1; });
-  box.innerHTML = '<span class="pulse-dot"></span> Using an app now: ' +
+  box.innerHTML = '<span class="pulse-dot"></span> Online: ' +
     Object.entries(counts).map(([a, n]) => `${escapeHtml(a)} <strong>${n}</strong>`).join(' &middot; ');
 }
 
@@ -623,7 +682,7 @@ function renderActivity(freshIds) {
     name: t.customer_name || t.customer_email || 'Customer',
     what: isRealPayment(t)
       ? `<span class="badge badge-active">Paid ${fmtUSD(paidAmount(t))}</span>`
-      : '<span class="badge badge-blue">Given free access</span>',
+      : '<span class="badge badge-blue">Free</span>',
     details: [t.product_or_package, isRealPayment(t) ? t.payment_provider : 'from the console'].filter(Boolean).map(escapeHtml).join(' &middot; ')
   }));
   (state.logins || []).forEach(l => rows.push({
@@ -635,7 +694,7 @@ function renderActivity(freshIds) {
   }));
   rows.sort((a, b) => ((parseServerTime(b.when) || 0) - (parseServerTime(a.when) || 0)));
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="4" class="text-center text-muted">No payments or sign-ins yet.</td></tr>';
+    body.innerHTML = '<tr><td colspan="4" class="text-center text-muted">None yet</td></tr>';
     return;
   }
   body.innerHTML = rows.slice(0, 25).map(r => `
@@ -769,7 +828,7 @@ function renderUsersTable(users) {
   setText('userCountSummary', `${users.length} customer${users.length === 1 ? '' : 's'}`);
 
   if (!users.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No customers match.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">None</td></tr>';
     return;
   }
 
@@ -799,17 +858,17 @@ function getStatusBadge(status) {
   if (st === 'expired') return '<span class="badge badge-danger">Ended</span>';
   if (st === 'lifetime') return '<span class="badge badge-lifetime">Never ends</span>';
   if (st === 'cancelled') return '<span class="badge badge-neutral">Cancelled</span>';
-  if (st === 'payment pending') return '<span class="badge badge-warning">Payment not finished</span>';
+  if (st === 'payment pending') return '<span class="badge badge-warning">Unfinished</span>';
   if (st === 'payment failed') return '<span class="badge badge-danger">Payment failed</span>';
   return `<span class="badge badge-neutral">${escapeHtml(status || 'No plan')}</span>`;
 }
 
 function paymentBadge(t) {
   const status = t.payment_status;
-  if (isFreeGrant(t) && status === 'Verified') return '<span class="badge badge-blue">Free access</span>';
+  if (isFreeGrant(t) && status === 'Verified') return '<span class="badge badge-blue">Free</span>';
   if (Number(t.refund_amount) > 0 && paidAmount(t) === 0) return '<span class="badge badge-danger">Refunded</span>';
   if (status === 'Verified') return '<span class="badge badge-active">Paid</span>';
-  if (status === 'Pending') return '<span class="badge badge-warning">Not finished</span>';
+  if (status === 'Pending') return '<span class="badge badge-warning">Unfinished</span>';
   if (status === 'Failed') return '<span class="badge badge-danger">Failed</span>';
   return `<span class="badge badge-neutral">${escapeHtml(status || '-')}</span>`;
 }
@@ -833,7 +892,7 @@ async function openUserDetail(userId) {
     const txns = data.transactions || [];
     const activePass = subs.filter(s => s.payment_status === 'Verified' && LIVE_STATUSES.includes(s.status));
     const planText = activePass.length
-      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong><span class="text-muted">, ${s.expiry_date ? 'until ' + escapeHtml(fmtDate(s.expiry_date)) : 'never ends'}${Number(s.amount_paid) > 0 ? '' : ' (free access)'}</span>`).join('<br>')
+      ? activePass.map(s => `<strong>${escapeHtml(s.product_or_package)}</strong><span class="text-muted">, ${s.expiry_date ? 'until ' + escapeHtml(fmtDate(s.expiry_date)) : 'never ends'}${Number(s.amount_paid) > 0 ? '' : ' (free)'}</span>`).join('<br>')
       : '<span class="text-red">No plan. The apps are locked for this customer.</span>';
     const realTotal = txns.filter(isRealPayment).reduce((s, t) => s + paidAmount(t), 0);
     const lastApp = appShort(u.last_app || u.source_app);
@@ -849,7 +908,7 @@ async function openUserDetail(userId) {
         <div><div class="cs-label">Plan</div><div class="cs-value">${planText}</div></div>
         <div><div class="cs-label">Last seen</div><div class="cs-value">${seenText}</div></div>
         <div><div class="cs-label">Customer since</div><div class="cs-value">${escapeHtml(fmtDate(u.registered_date))}</div></div>
-        <div><div class="cs-label">Paid in total</div><div class="cs-value"><strong>${fmtUSD(realTotal)}</strong> <span class="text-muted">from ${txns.filter(isRealPayment).length} payment${txns.filter(isRealPayment).length === 1 ? '' : 's'}</span></div></div>
+        <div><div class="cs-label">Paid</div><div class="cs-value"><strong>${fmtUSD(realTotal)}</strong> <span class="text-muted">(${txns.filter(isRealPayment).length})</span></div></div>
       </div>
 
       <div class="pass-panel">
@@ -912,7 +971,7 @@ async function giveUserPass(userId) {
   const pkg = (state.packages || []).find(p => p.id === pkgId) || {};
   const lifetime = pkg.billing_interval === 'lifetime' || pkg.billing_type === 'one_time';
   const days = parseInt(document.getElementById('passDays')?.value, 10);
-  if (!lifetime && !(days >= 1)) return showToast('Enter how many days the pass should last.', 'error');
+  if (!lifetime && !(days >= 1)) return showToast('Enter the days', 'error');
   try {
     const res = await fetch('/api/v1/subscriptions', {
       method: 'POST',
@@ -920,7 +979,7 @@ async function giveUserPass(userId) {
       body: JSON.stringify({ user_id: userId, package_id: pkgId, days: lifetime ? null : days, payment_provider: 'Admin Grant' })
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Could not give the pass');
-    showToast(lifetime ? 'Access given, never ends.' : `Access given for ${days} days.`, 'success');
+    showToast(lifetime ? 'Given, never ends' : `Given for ${days} days`, 'success');
     await loadUsersData();
     await openUserDetail(userId);
     loadDashboardData();
@@ -940,11 +999,11 @@ function customerNameById(userId) {
 
 async function endUserPass(userId) {
   const name = customerNameById(userId);
-  if (!confirm(`End ${name}'s plan now? Their apps lock the next time they go online.`)) return;
+  if (!confirm(`End ${name}'s plan now? Their apps will lock.`)) return;
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/end-pass`, { method: 'POST' });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Could not end the pass');
-    showToast('Plan ended.', 'success');
+    showToast('Plan ended', 'success');
     await loadUsersData();
     await openUserDetail(userId);
     loadDashboardData();
@@ -955,14 +1014,14 @@ async function endUserPass(userId) {
 
 async function resetUserPassword(userId) {
   const name = customerNameById(userId);
-  if (!confirm(`Give ${name} a new temporary password? Their old password stops working and they are signed out on every device.`)) return;
+  if (!confirm(`New password for ${name}? The old one stops working and they are signed out everywhere.`)) return;
   try {
     const res = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/reset-password`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || 'Could not reset the password');
-    prompt(`Temporary password for ${data.email || name}. Send it to the customer; they sign in with it:`, data.temporaryPassword);
+    prompt(`Send this password to ${data.email || name}:`, data.temporaryPassword);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -1003,16 +1062,16 @@ function renderPackagesGrid(pkgs) {
     return `
       <div class="pkg-card ${onSale ? '' : 'highlight'}">
         <div class="pkg-type-badge ${onSale ? 'pkg-type-recurring' : 'pkg-type-lifetime'}">
-          ${onSale ? 'On sale &bull; Card payment' : 'Not for sale &bull; Existing holders keep access'}
+          ${onSale ? 'On sale' : 'Not for sale'}
         </div>
         <h3 class="pkg-title">${escapeHtml(p.name)}</h3>
         ${onSale
           ? `<div style="display:flex;flex-direction:column;gap:4px;margin:8px 0;">${options.map(o =>
               `<div style="display:flex;justify-content:space-between;font-size:0.9rem;"><span>${escapeHtml(o.label || (o.months + ' months'))}</span><strong>${fmtUSD(o.price)}</strong></div>`).join('')}</div>`
-          : `<p class="pkg-desc">Can still be given from Record Payment &rarr; Free access.</p>`}
+          : ''}
         <div class="pkg-stats-strip">
-          <div>Paying now: <strong>${payingNow}</strong>${freeNow ? ` <span class="text-muted">(+${freeNow} free)</span>` : ''}</div>
-          <div>Received all time: <strong>${fmtUSD(earned)}</strong></div>
+          <div>Paying: <strong>${payingNow}</strong>${freeNow ? ` <span class="text-muted">(+${freeNow} free)</span>` : ''}</div>
+          <div>Received: <strong>${fmtUSD(earned)}</strong></div>
         </div>
       </div>
     `;
@@ -1073,14 +1132,14 @@ function renderSubscriptionsTable(subs) {
   setText('subCountSummary', `${list.length} subscription${list.length === 1 ? '' : 's'}`);
 
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Nothing here.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">None</td></tr>';
     return;
   }
   tbody.innerHTML = list.map(s => {
     const lifetime = s.status === 'Lifetime' || !s.expiry_date;
     const paid = s.payment_status === 'Verified' && !isFree(s)
       ? `<strong>${fmtUSD(s.amount_paid)}</strong>`
-      : (s.payment_status === 'Verified' ? '<span class="badge badge-blue">Free access</span>' : paymentBadge(s));
+      : (s.payment_status === 'Verified' ? '<span class="badge badge-blue">Free</span>' : paymentBadge(s));
     return `
       <tr data-user="${escapeHtml(s.user_id)}" class="clickable">
         <td><strong>${escapeHtml(s.customer_name || '-')}</strong><div class="cell-sub">${escapeHtml(s.customer_email || '')}</div></td>
@@ -1096,11 +1155,11 @@ function renderSubscriptionsTable(subs) {
 }
 
 async function cancelSub(subId) {
-  if (!confirm('Cancel this subscription now? The customer loses this plan the next time their app goes online.')) return;
+  if (!confirm('Cancel now? The customer loses this plan.')) return;
   try {
     const res = await fetch(`/api/v1/subscriptions/${encodeURIComponent(subId)}/cancel`, { method: 'POST' });
     if (!res.ok) throw new Error('Could not cancel it');
-    showToast('Subscription cancelled.', 'info');
+    showToast('Cancelled', 'info');
     loadSubscriptionsData();
   } catch (err) {
     showToast(escapeHtml(err.message), 'error');
@@ -1167,11 +1226,11 @@ function renderEarnings() {
   };
   const groupRows = (rows) => rows.length
     ? rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td class="num">${v.n}</td><td class="num"><strong>${fmtUSD(v.sum)}</strong></td></tr>`).join('')
-    : '<tr><td colspan="3" class="text-center text-muted">No payments this month</td></tr>';
+    : '<tr><td colspan="3" class="text-center text-muted">None</td></tr>';
   const planBox = byId('earnByPlan');
   if (planBox) planBox.innerHTML = groupRows(group(t => t.product_or_package));
   const methodBox = byId('earnByMethod');
-  if (methodBox) methodBox.innerHTML = groupRows(group(t => t.payment_provider === 'Manual' ? 'Cash / bank (recorded by you)' : t.payment_provider));
+  if (methodBox) methodBox.innerHTML = groupRows(group(t => t.payment_provider === 'Manual' ? 'Cash / bank' : t.payment_provider));
 
   const show = byId('filterTxProvider')?.value || 'paid';
   const names = { paid: 'Paid', pending: 'Not finished', failed: 'Failed', free: 'Free access', all: 'All payments' };
@@ -1187,7 +1246,7 @@ function renderEarnings() {
       <td class="num"><strong>${txnKind(t) === 'free' ? 'Free' : fmtUSD(txnKind(t) === 'paid' ? paidAmount(t) : t.amount)}</strong></td>
       <td>${escapeHtml(txnKind(t) === 'free' ? 'Console' : (t.payment_provider === 'Manual' ? 'Cash / bank' : (t.payment_provider || '-')))}</td>
       <td>${paymentBadge(t)}</td>
-    </tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted">Nothing here for this month</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted">None</td></tr>';
 }
 
 // ==========================================
@@ -1271,7 +1330,7 @@ function initModals() {
     }
 
     if (userSelect && state.users && state.users.length > 0) {
-      userSelect.innerHTML = '<option value="">Select customer...</option>' + 
+      userSelect.innerHTML = '<option value="">Choose…</option>' + 
         state.users.map(u => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.full_name)} (${escapeHtml(u.smart_ease_account_id || u.email || u.id)})</option>`).join('');
     }
 
@@ -1311,12 +1370,12 @@ function initModals() {
     const ref = document.getElementById('payRefInput').value || `PAY-${Date.now().toString().slice(-6)}`;
 
     if (!userId) {
-      showToast('Please select a customer', 'error');
+      showToast('Choose a customer', 'error');
       return;
     }
     // A payment must have the real amount received; $0 is only for free access.
     if (provider !== 'Admin Grant' && !(amount > 0)) {
-      showToast('Enter the amount you actually received, or choose "Free access".', 'error');
+      showToast('Enter the amount, or choose "Free"', 'error');
       return;
     }
 
@@ -1337,7 +1396,7 @@ function initModals() {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || 'Failed to record subscription payment');
       }
-      showToast(days ? `Access turned on for ${days} days.` : 'Access turned on.', 'success');
+      showToast(days ? `Saved, ${days} days` : 'Saved', 'success');
       document.getElementById('modalRecordPayment').classList.remove('open');
       document.getElementById('formRecordPayment').reset();
       loadDashboardData();
@@ -1369,7 +1428,7 @@ function initModals() {
         })
       });
       if (!res.ok) throw new Error('Failed to register customer');
-      showToast(`Customer registered successfully!`, 'success');
+      showToast('Customer added', 'success');
       document.getElementById('modalAddUser').classList.remove('open');
       document.getElementById('formAddUser').reset();
       loadUsersData();
@@ -1394,7 +1453,7 @@ function initModals() {
         body: JSON.stringify({ name, price, description: desc })
       });
       if (!res.ok) throw new Error('Failed to update package');
-      showToast('Package pricing updated successfully!', 'success');
+      showToast('Saved', 'success');
       document.getElementById('modalEditPackage').classList.remove('open');
       loadPackagesData();
       loadDashboardData();
@@ -1437,7 +1496,7 @@ const loginState = { seen: new Set(), primed: false };
 function loginMethodBadge(m) {
   const v = String(m || 'email').toLowerCase();
   if (v.includes('google')) return '<span class="badge badge-blue">Google</span>';
-  return '<span class="badge badge-neutral">Email &amp; Password</span>';
+  return '<span class="badge badge-neutral">Email</span>';
 }
 
 async function loadRecentLogins() {
@@ -1467,7 +1526,7 @@ async function loadRecentLogins() {
     renderActivity(firstLoad ? null : new Set(fresh.map(f => f.id)));
   } catch (err) {
     if (body && !loginState.primed) {
-      body.innerHTML = `<tr><td colspan="4" class="text-center text-muted">Could not load the latest activity (${escapeHtml(err.message)}). Trying again…</td></tr>`;
+      body.innerHTML = `<tr><td colspan="4" class="text-center text-muted">Could not load. Trying again…</td></tr>`;
     }
   }
 }
@@ -1509,7 +1568,7 @@ async function loadUserDevices(userId) {
     const active = rows.filter(d => !d.stale).length;
     box.innerHTML = `
       <h4 class="cust-heading">Computers <span class="text-muted" style="font-weight:400;">${active} of ${data.max} in use</span></h4>
-      <div class="text-hint" style="margin-bottom:8px;">Signing out, or ${data.staleDays} days unused, frees a computer. Website and School Sync don't count.</div>
+      <div class="text-hint" style="margin-bottom:8px;">Freed after sign-out or ${data.staleDays} days unused</div>
       <div class="table-responsive"><table class="data-table">
         <thead><tr><th>Computer</th><th>Last app</th><th>Last used</th><th></th></tr></thead>
         <tbody>${rows.length ? rows.map(d => `
@@ -1522,13 +1581,13 @@ async function loadUserDevices(userId) {
         </tbody></table></div>`;
     box.querySelectorAll('[data-remove-device]').forEach(btn => btn.addEventListener('click', async () => {
       const device = btn.dataset.removeDevice;
-      if (!confirm(`Remove "${device}" from this account? The customer can then sign in on another computer.`)) return;
+      if (!confirm(`Remove "${device}"?`)) return;
       try {
         const r = await fetch(`/api/v1/users/${encodeURIComponent(userId)}/devices/remove`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device })
         });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not remove the computer');
-        showToast('Computer removed.', 'success');
+        showToast('Removed', 'success');
         loadUserDevices(userId);
       } catch (e) {
         showToast(e.message, 'error');

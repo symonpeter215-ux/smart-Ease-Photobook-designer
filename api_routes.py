@@ -2922,6 +2922,45 @@ async def release_email_start(request: Request, payload: Dict[str, Any] = Body(.
         raise HTTPException(status_code=409, detail=str(e))
 
 
+def _customer_email_fields(request: Request, payload: Dict[str, Any]):
+    subject = " ".join(str(payload.get("subject") or "").split())[:150]
+    text = str(payload.get("message") or "").strip()[:5000]
+    url = str(payload.get("url") or "").strip()
+    if not subject or not text:
+        raise HTTPException(status_code=400, detail="Write the subject and the message.")
+    if url and not url.startswith("https://"):
+        raise HTTPException(status_code=400, detail="The link must start with https://")
+    server = os.environ.get("PUBLIC_SERVER_URL") or str(request.base_url).replace("http://", "https://", 1)
+    return subject, text, url, server
+
+
+@router.post("/admin/customer-email/test", dependencies=ADMIN)
+async def customer_email_test(request: Request, payload: Dict[str, Any] = Body(...),
+                              admin: Dict[str, Any] = Depends(require_admin)):
+    """Sends the message to the signed-in admin only."""
+    import release_mail
+    subject, text, url, server = _customer_email_fields(request, payload)
+    to = {"id": admin["id"], "email": admin.get("email") or "", "name": admin.get("full_name") or ""}
+    try:
+        ok = release_mail.send_test(subject, text, url, server, to)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=502, detail="Gmail refused to send. Try connecting Gmail again.")
+    return {"success": True, "sentTo": to["email"]}
+
+
+@router.post("/admin/customer-email/start", dependencies=ADMIN)
+async def customer_email_start(request: Request, payload: Dict[str, Any] = Body(...)):
+    """Sends a message the admin wrote to every customer with a confirmed email who hasn't unsubscribed."""
+    import release_mail
+    subject, text, url, server = _customer_email_fields(request, payload)
+    try:
+        return release_mail.start_message(subject, text, url, server, replace=bool(payload.get("replace")))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
 @router.post("/admin/release-email/continue", dependencies=ADMIN)
 async def release_email_continue():
     import release_mail
