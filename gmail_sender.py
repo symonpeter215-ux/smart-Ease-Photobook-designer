@@ -16,6 +16,8 @@ from database import get_db_connection
 from mongo_db import get_mongo_db
 
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
+# Asked for only when the admin wants customers' replies in the console (customer_replies.py).
+GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _SETTINGS_KEY = "gmail_sender"
 _access: Dict[str, Any] = {"token": None, "expires": 0.0}
 _cache: Dict[str, Any] = {"value": None, "loaded": 0.0}
@@ -41,7 +43,7 @@ def load_config(force: bool = False) -> Optional[Dict[str, Any]]:
         try:
             doc = db["app_settings"].find_one({"_id": _SETTINGS_KEY})
             if doc and doc.get("refresh_token"):
-                value = {k: doc.get(k) for k in ("email", "refresh_token", "connected_at")}
+                value = {k: doc.get(k) for k in ("email", "refresh_token", "connected_at", "can_read")}
         except Exception as e:
             print(f"[Gmail] settings read error: {e}")
     if value is None:
@@ -58,9 +60,9 @@ def load_config(force: bool = False) -> Optional[Dict[str, Any]]:
     return value
 
 
-def save_config(email: str, refresh_token: str, connected_at: str):
+def save_config(email: str, refresh_token: str, connected_at: str, can_read: bool = False):
     import json
-    value = {"email": email, "refresh_token": refresh_token, "connected_at": connected_at}
+    value = {"email": email, "refresh_token": refresh_token, "connected_at": connected_at, "can_read": can_read}
     db = get_mongo_db()
     if db is not None:
         db["app_settings"].replace_one({"_id": _SETTINGS_KEY}, {"_id": _SETTINGS_KEY, **value}, upsert=True)

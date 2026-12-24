@@ -56,8 +56,8 @@
             Earnings
           </button>
           <button class="nav-tab" data-tab="settings">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-            Settings
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            Support
           </button>
         </nav>
       </div>
@@ -150,9 +150,17 @@
       </section>
 
       <!-- ============================================== -->
-      <!-- SETTINGS: emails                               -->
+      <!-- SUPPORT: emails                                -->
       <!-- ============================================== -->
       <section id="tab-settings" class="tab-panel">
+        <div class="card settings-card">
+          <div class="settings-row">
+            <h2 class="card-title">Replies</h2>
+            <button class="btn btn-secondary btn-sm" id="btnRepliesRefresh" onclick="loadReplies(true)" style="display:none;">Refresh</button>
+          </div>
+          <div id="repliesList" class="text-hint">Loading…</div>
+        </div>
+
         <div id="gmailCard" class="card settings-card">
           <div class="settings-row">
             <div style="min-width:0;">
@@ -220,6 +228,16 @@
               <button type="button" class="btn btn-secondary btn-sm" onclick="toggleReleaseMailForm(false)">Cancel</button>
             </div>
           </form>
+        </div>
+
+        <div class="card settings-card">
+          <h2 class="card-title">Sent emails</h2>
+          <div class="table-responsive" style="margin-top:12px;">
+            <table class="data-table">
+              <thead><tr><th>Email</th><th>When</th><th class="num">Sent</th><th class="num">Opened</th></tr></thead>
+              <tbody id="sentEmailsBody"><tr><td colspan="4" class="text-center text-muted">Loading…</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -455,6 +473,22 @@
   </div>
 
   <!-- ============================================== -->
+  <!-- MODAL: SENT EMAIL                              -->
+  <!-- ============================================== -->
+  <div class="modal-backdrop" id="modalSentEmail">
+    <div class="modal-card modal-lg">
+      <div class="modal-header flex-between">
+        <div>
+          <h3 class="modal-title" id="sentEmailTitle">Email</h3>
+          <span class="text-muted" id="sentEmailSummary"></span>
+        </div>
+        <button class="modal-close" id="btnCloseSentEmail">&times;</button>
+      </div>
+      <div class="modal-body" id="sentEmailContent"></div>
+    </div>
+  </div>
+
+  <!-- ============================================== -->
   <!-- MODAL: RECORD PAYMENT                          -->
   <!-- ============================================== -->
   <div class="modal-backdrop" id="modalRecordPayment">
@@ -580,6 +614,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.5"></script>
+  <script src="/static/app.js?v=3.6"></script>
 </body>
 </html>

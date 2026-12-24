@@ -166,9 +166,11 @@ async function loadGmailStatus() {
   }
 }
 
-async function connectGmail() {
+async function connectGmail(read = false) {
   try {
-    const res = await fetch('/api/v1/admin/gmail/connect', { method: 'POST' });
+    const res = await fetch('/api/v1/admin/gmail/connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ read })
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.url) throw new Error(data.detail || 'Could not start the Gmail connection');
     window.location.href = data.url;
@@ -220,6 +222,7 @@ async function loadReleaseMailStatus() {
       ? `${s.recipients} customers` : 'Connect Gmail first';
     document.getElementById('btnReleaseMailContinue').style.display =
       c && !s.sending && c.remaining > 0 && s.sentToday < s.dailyLimit ? '' : 'none';
+    loadSentEmails();
     clearTimeout(_releaseMailTimer);
     if (s.sending) _releaseMailTimer = setTimeout(loadReleaseMailStatus, 4000);
   } catch (_) {
@@ -258,6 +261,109 @@ async function startReleaseMail(event, replace = false) {
     showToast(escapeHtml(err.message), 'error');
   }
   loadReleaseMailStatus();
+}
+
+// Customers' emails to the connected Gmail (read only; answering opens Gmail).
+async function loadReplies(refresh = false) {
+  const box = byId('repliesList');
+  if (!box) return;
+  const btn = byId('btnRepliesRefresh');
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/v1/admin/replies${refresh ? '?refresh=1' : ''}`);
+    const d = await res.json().catch(() => ({}));
+    btn.style.display = res.ok && !d.canRead ? 'none' : '';
+    if (!res.ok) throw new Error(d.detail || 'Could not load');
+    if (!d.connected) box.textContent = 'Connect Gmail first';
+    else if (!d.canRead) {
+      box.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+        <span>Let the console read customers' emails from your Gmail.</span>
+        <button class="btn btn-primary btn-sm" onclick="connectGmail(true)">Allow</button></div>`;
+    } else if (!d.messages.length) box.textContent = 'None yet';
+    else {
+      box.innerHTML = d.messages.map(m => `
+        <details style="border-top:1px solid rgba(148,163,184,0.18);padding:10px 0;">
+          <summary style="cursor:pointer;">
+            <strong style="color:#f1f5f9;">${escapeHtml(m.name || m.email)}</strong>
+            ${m.unread ? '<span class="badge badge-blue">New</span>' : ''}
+            <span>· ${escapeHtml(fmtWhen(m.at))}</span>
+            <div class="cell-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.text.replace(/\s+/g, ' ').slice(0, 140))}</div>
+          </summary>
+          <div style="margin:10px 0;color:#cbd5e1;white-space:pre-wrap;overflow-wrap:anywhere;">${escapeHtml(m.text)}</div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <a class="btn btn-primary btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="https://mail.google.com/mail/?authuser=${encodeURIComponent(d.gmail)}#all/${encodeURIComponent(m.threadId)}">Reply in Gmail</a>
+            <button class="btn btn-secondary btn-sm" onclick="openUserDetail('${escapeHtml(m.userId)}')">Customer</button>
+            ${m.files ? `<span>${m.files} attachment${m.files === 1 ? '' : 's'}</span>` : ''}
+          </div>
+        </details>`).join('');
+    }
+  } catch (err) {
+    box.textContent = err.message;
+  }
+  btn.disabled = false;
+}
+
+// Every email sent to customers, and who opened it.
+async function loadSentEmails() {
+  const body = byId('sentEmailsBody');
+  if (!body) return;
+  if (!body._clicks) {
+    body._clicks = true;
+    body.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-email]');
+      if (row) openSentEmail(row.dataset.email);
+    });
+    byId('btnCloseSentEmail').addEventListener('click', () => byId('modalSentEmail').classList.remove('open'));
+    byId('sentEmailContent').addEventListener('click', (e) => {
+      const row = e.target.closest('[data-user]');
+      if (!row || !row.dataset.user) return;
+      byId('modalSentEmail').classList.remove('open');
+      openUserDetail(row.dataset.user);
+    });
+  }
+  try {
+    const res = await fetch('/api/v1/admin/sent-emails');
+    if (!res.ok) throw new Error();
+    const list = await res.json();
+    body.innerHTML = list.length ? list.map(m => `
+      <tr data-email="${escapeHtml(m.id)}" style="cursor:pointer;">
+        <td><strong>${escapeHtml(m.label)}</strong></td>
+        <td>${escapeHtml(fmtWhen(m.createdAt))}</td>
+        <td class="num">${m.sent}</td>
+        <td class="num">${m.tracked ? `<strong>${m.opened}</strong>` : '<span class="text-muted">Not tracked</span>'}</td>
+      </tr>`).join('') : '<tr><td colspan="4" class="text-center text-muted">None yet</td></tr>';
+  } catch (_) {
+    body.innerHTML = '<tr><td colspan="4" class="text-center text-muted">Could not load</td></tr>';
+  }
+}
+
+async function openSentEmail(id) {
+  try {
+    const res = await fetch(`/api/v1/admin/sent-emails/${encodeURIComponent(id)}`);
+    const m = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(m.detail || 'Could not open the email');
+    const people = [...m.people].sort((a, b) => (b.openedAt || '').localeCompare(a.openedAt || ''));
+    setText('sentEmailTitle', m.label);
+    setText('sentEmailSummary', `${m.sent} sent${m.tracked ? ` · ${m.opened} opened` : ''}${m.failed ? ` · ${m.failed} failed` : ''}`);
+    const status = p => p.failed ? '<span class="badge badge-danger">Failed</span>'
+      : p.openedAt ? `<span class="badge badge-active">Opened</span> ${escapeHtml(fmtWhen(p.openedAt))}`
+      : m.tracked ? '<span class="text-muted">Not yet</span>' : '<span class="text-muted">Not tracked</span>';
+    byId('sentEmailContent').innerHTML = `
+      <details style="margin-bottom:12px;"><summary style="cursor:pointer;">Message</summary>
+        <div class="text-muted" style="white-space:pre-wrap;margin-top:8px;">${escapeHtml(m.text)}</div></details>
+      <div class="table-responsive"><table class="data-table">
+        <thead><tr><th>Customer</th><th>Opened</th></tr></thead>
+        <tbody>${people.map(p => `
+          <tr data-user="${escapeHtml(p.id)}" style="cursor:pointer;">
+            <td><strong>${escapeHtml(p.name || '-')}</strong><div class="cell-sub">${escapeHtml(p.email)}</div></td>
+            <td>${status(p)}</td>
+          </tr>`).join('')}</tbody>
+      </table></div>
+      ${m.tracked ? '<div class="text-hint" style="margin-top:8px;">A guide: some mail apps hide opens.</div>' : ''}`;
+    byId('modalSentEmail').classList.add('open');
+  } catch (err) {
+    showToast(escapeHtml(err.message), 'error');
+  }
 }
 
 // A message the admin writes, to every customer.
@@ -375,7 +481,7 @@ function switchTab(tabId) {
   else if (tabId === 'packages') loadPackagesData();
   else if (tabId === 'subscriptions') loadSubscriptionsData();
   else if (tabId === 'revenue') loadRevenueData();
-  else if (tabId === 'settings') { loadGmailStatus(); loadReleaseMailStatus(); }
+  else if (tabId === 'settings') { loadGmailStatus(); loadReleaseMailStatus(); loadReplies(); }
 }
 
 // ==========================================

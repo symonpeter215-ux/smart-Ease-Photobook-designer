@@ -9,6 +9,9 @@ Progress is stored in app_settings (MongoDB and SQLite) so a server restart does
 
 The same sender also carries free-text messages to all customers (kind "message": subject, text, optional
 link). Only one campaign runs at a time, and both kinds share the daily limit and the unsubscribe list.
+
+Every campaign is kept in a history. Emails carry a tiny picture whose address is signed for that person and
+campaign; when their mail app loads it, the email counts as opened (a guide: some mail apps block or preload it).
 """
 
 import hashlib
@@ -141,6 +144,155 @@ def unsubscribe(user_id: str, token: str) -> bool:
     return True
 
 
+# ---------- History and opens ----------
+
+def _campaign_id(campaign: Dict[str, Any]) -> str:
+    """Campaigns from before the history have no id (and no opens); their start time stands in for it."""
+    return campaign.get("id") or "old-" + "".join(c for c in campaign.get("createdAt", "") if c.isdigit())
+
+
+def _history_tables(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS email_campaigns (id TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS email_opens (campaign_id TEXT, user_id TEXT, opened_at TEXT, "
+                 "PRIMARY KEY (campaign_id, user_id))")
+
+
+def _archive(campaign: Dict[str, Any]):
+    cid, text = _campaign_id(campaign), json.dumps(campaign)
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            db["email_campaigns"].replace_one({"_id": cid}, {"_id": cid, "value": text}, upsert=True)
+        except Exception as e:
+            print(f"[ReleaseMail] history write error: {e}")
+    conn = get_db_connection()
+    try:
+        _history_tables(conn)
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO email_campaigns (id, value) VALUES (?, ?)", (cid, text))
+    finally:
+        conn.close()
+
+
+def _campaigns() -> Dict[str, Dict[str, Any]]:
+    """Every campaign by id; the current one comes from the live state, so its numbers are up to date."""
+    rows = None
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            rows = [(d["_id"], d["value"]) for d in db["email_campaigns"].find()]
+        except Exception as e:
+            print(f"[ReleaseMail] history read error: {e}")
+    if rows is None:
+        conn = get_db_connection()
+        try:
+            _history_tables(conn)
+            rows = [(r[0], r[1]) for r in conn.execute("SELECT id, value FROM email_campaigns").fetchall()]
+        finally:
+            conn.close()
+    out = {cid: json.loads(text) for cid, text in rows}
+    current = _state().get("campaign")
+    if current:
+        out[_campaign_id(current)] = current
+    return out
+
+
+def _opens() -> Dict[str, Dict[str, str]]:
+    """First open per campaign and customer: {campaign id: {user id: time}}."""
+    rows = None
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            rows = [(d["campaign_id"], d["user_id"], d["opened_at"]) for d in db["email_opens"].find()]
+        except Exception as e:
+            print(f"[ReleaseMail] opens read error: {e}")
+    if rows is None:
+        conn = get_db_connection()
+        try:
+            _history_tables(conn)
+            rows = [tuple(r) for r in conn.execute("SELECT campaign_id, user_id, opened_at FROM email_opens").fetchall()]
+        finally:
+            conn.close()
+    out: Dict[str, Dict[str, str]] = {}
+    for cid, uid, at in rows:
+        out.setdefault(cid, {})[uid] = at
+    return out
+
+
+def open_token(campaign_id: str, user_id: str) -> str:
+    return hmac.new(_secret().encode(), f"open:{campaign_id}:{user_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def record_open(campaign_id: str, user_id: str, token: str) -> bool:
+    """Keeps the first time only. Addresses that weren't made by this server are ignored."""
+    if not campaign_id or not user_id or not hmac.compare_digest(
+            open_token(campaign_id, user_id).encode(), (token or "").encode()):
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    db = get_mongo_db()
+    if db is not None:
+        try:
+            db["email_opens"].update_one(
+                {"_id": f"{campaign_id}:{user_id}"},
+                {"$setOnInsert": {"campaign_id": campaign_id, "user_id": user_id, "opened_at": now}}, upsert=True)
+        except Exception as e:
+            print(f"[ReleaseMail] open write error: {e}")
+    conn = get_db_connection()
+    try:
+        _history_tables(conn)
+        with conn:
+            conn.execute("INSERT OR IGNORE INTO email_opens (campaign_id, user_id, opened_at) VALUES (?, ?, ?)",
+                         (campaign_id, user_id, now))
+    finally:
+        conn.close()
+    return True
+
+
+def _pixel(campaign: Dict[str, Any], person: Dict[str, str]) -> str:
+    """Nothing for test emails and campaigns from before the history: they have no id."""
+    cid = campaign.get("id")
+    if not cid:
+        return ""
+    url = f"{campaign['server']}/api/v1/email/open.gif?c={cid}&u={person['id']}&t={open_token(cid, person['id'])}"
+    return f'<img src="{html.escape(url)}" width="1" height="1" alt="" style="border:0;">'
+
+
+def _summary(cid: str, campaign: Dict[str, Any], opened: int) -> Dict[str, Any]:
+    failed = len(campaign.get("failed") or [])
+    return {"id": cid, "label": label(campaign), "createdAt": campaign.get("createdAt"),
+            "sent": len(campaign.get("sent") or []) - failed, "failed": failed,
+            "tracked": bool(campaign.get("id")), "opened": opened}
+
+
+def history() -> List[Dict[str, Any]]:
+    opens = _opens()
+    items = [_summary(cid, c, len(opens.get(cid, {}))) for cid, c in _campaigns().items() if c.get("sent")]
+    return sorted(items, key=lambda i: i["createdAt"] or "", reverse=True)
+
+
+def history_detail(campaign_id: str) -> Optional[Dict[str, Any]]:
+    campaign = _campaigns().get(campaign_id)
+    if not campaign:
+        return None
+    opens = _opens().get(campaign_id, {})
+    conn = get_db_connection()
+    try:
+        users = {(r["email"] or "").strip().lower(): r for r in
+                 conn.execute("SELECT id, email, full_name FROM users WHERE email IS NOT NULL").fetchall()}
+    finally:
+        conn.close()
+    failed = set(campaign.get("failed") or [])
+    people = []
+    for email in campaign.get("sent") or []:
+        user = users.get(email)
+        people.append({"id": user["id"] if user else "", "name": (user["full_name"] or "") if user else "",
+                       "email": email, "failed": email in failed,
+                       "openedAt": opens.get(user["id"]) if user else None})
+    out = _summary(campaign_id, campaign, len(opens))
+    out.update(text=campaign.get("text") or campaign.get("notes") or "", people=people)
+    return out
+
+
 # ---------- The email ----------
 
 def label(campaign: Dict[str, Any]) -> str:
@@ -172,6 +324,7 @@ def _custom_message(campaign: Dict[str, Any], person: Dict[str, str]):
   <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0 12px;">
   <p style="font-size:12px;color:#9ca3af;">You're getting this because you have a Smart Ease account.
     <a href="{html.escape(unsub)}" style="color:#9ca3af;">Unsubscribe from these emails</a>.</p>
+  {_pixel(campaign, person)}
 </div>"""
     return campaign["subject"], plain, body, unsub
 
@@ -202,6 +355,7 @@ def _message(campaign: Dict[str, Any], person: Dict[str, str]):
   <hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0 12px;">
   <p style="font-size:12px;color:#9ca3af;">You're getting this because you have a Smart Ease account.
     <a href="{html.escape(unsub)}" style="color:#9ca3af;">Unsubscribe from update emails</a>.</p>
+  {_pixel(campaign, person)}
 </div>"""
     return subject, plain, body, unsub
 
@@ -256,7 +410,9 @@ def _start(campaign: Dict[str, Any], replace: bool) -> Dict[str, Any]:
     old = state.get("campaign")
     if old and not replace and not _finished(old):
         raise ValueError(f"The emails for {label(old)} haven't all gone out yet. Send the rest, or start the new one anyway.")
-    state["campaign"] = {**campaign,
+    if old and old.get("sent"):
+        _archive(old)
+    state["campaign"] = {**campaign, "id": secrets.token_hex(6),
                          "createdAt": datetime.now(timezone.utc).isoformat(), "sent": [], "failed": []}
     _write_setting(_STATE_KEY, state)
     return continue_sending()
@@ -309,6 +465,7 @@ def _send_worker():
             time.sleep(0.3)  # gentle pace for Gmail
         campaign.update(sent=sent, failed=failed)
         _write_setting(_STATE_KEY, state)
+        _archive(campaign)
     except Exception as e:
         print(f"[ReleaseMail] sender stopped: {e}")
     finally:

@@ -2825,23 +2825,26 @@ async def google_gallery_claim(payload: Dict[str, Any] = Body(...)):
 async def gmail_status():
     import gmail_sender
     cfg = gmail_sender.load_config(force=True)
-    return {"connected": bool(cfg), "email": (cfg or {}).get("email"), "connectedAt": (cfg or {}).get("connected_at")}
+    return {"connected": bool(cfg), "email": (cfg or {}).get("email"), "connectedAt": (cfg or {}).get("connected_at"),
+            "canRead": bool((cfg or {}).get("can_read"))}
 
 
 @router.post("/admin/gmail/connect", dependencies=ADMIN)
-async def gmail_connect_start():
-    """Returns the Google consent URL for gmail.send; Google returns to /auth/google/callback."""
+async def gmail_connect_start(payload: Optional[Dict[str, Any]] = Body(None)):
+    """Returns the Google consent URL; Google returns to /auth/google/callback. Reading is asked for only when wanted."""
     import base64, hashlib, secrets, time, urllib.parse
     import gmail_sender
     if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
         raise HTTPException(status_code=503, detail="Google sign-in is not set up on the server yet.")
+    read = bool((payload or {}).get("read")) or bool((gmail_sender.load_config() or {}).get("can_read"))
+    scopes = gmail_sender.GMAIL_SCOPE + (f" {gmail_sender.GMAIL_READ_SCOPE}" if read else "")
     verifier = secrets.token_urlsafe(48)
     state = secrets.token_urlsafe(16)
     _save_oauth_state(state, {"verifier": verifier, "created": time.time(), "purpose": "gmail"})
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     params = {
         "client_id": GOOGLE_CLIENT_ID, "redirect_uri": ADMIN_GOOGLE_REDIRECT, "response_type": "code",
-        "scope": f"openid email {gmail_sender.GMAIL_SCOPE}", "code_challenge": challenge,
+        "scope": f"openid email {scopes}", "code_challenge": challenge,
         "code_challenge_method": "S256", "state": state,
         # offline + consent so Google hands out a refresh token every time.
         "access_type": "offline", "prompt": "consent select_account",
@@ -2870,7 +2873,8 @@ async def _finish_gmail_connect(code: str, error: str, pending: Dict[str, Any], 
         info = await _verify_google_id_token(data.get("id_token") or "")
     except HTTPException as e:
         return done("gmail_error", str(e.detail))
-    gmail_sender.save_config(info["email"].lower(), data["refresh_token"], datetime.now(timezone.utc).isoformat())
+    gmail_sender.save_config(info["email"].lower(), data["refresh_token"], datetime.now(timezone.utc).isoformat(),
+                             can_read=gmail_sender.GMAIL_READ_SCOPE in (data.get("scope") or "").split())
     return done("gmail_connected", info["email"].lower())
 
 
@@ -2895,7 +2899,56 @@ async def gmail_disconnect():
     return {"success": True}
 
 
+@router.get("/admin/replies", dependencies=ADMIN)
+def replies_from_customers(refresh: bool = False):
+    import customer_replies
+    try:
+        return customer_replies.latest(refresh)
+    except customer_replies.RepliesError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
 # ---------- "New version" emails to customers ----------
+
+def _email_server(request: Request) -> str:
+    """Address used inside emails (unsubscribe, opens). onrender.com is blocked on some Ugandan mobile networks."""
+    server = os.environ.get("PUBLIC_SERVER_URL")
+    if server:
+        return server
+    if (request.url.hostname or "").endswith(".onrender.com"):
+        return "https://api.easecreativesuite.com"
+    return str(request.base_url).replace("http://", "https://", 1)
+
+
+@router.get("/admin/sent-emails", dependencies=ADMIN)
+def sent_emails():
+    import release_mail
+    return release_mail.history()
+
+
+@router.get("/admin/sent-emails/{campaign_id}", dependencies=ADMIN)
+def sent_email_detail(campaign_id: str):
+    import release_mail
+    detail = release_mail.history_detail(campaign_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="That email isn't in the history.")
+    return detail
+
+
+_OPEN_GIF = bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")
+
+
+@router.get("/email/open.gif")
+def email_open(c: str = "", u: str = "", t: str = ""):
+    """The tiny picture in customer emails. Always answers with the picture, whatever the address."""
+    import release_mail
+    from fastapi.responses import Response
+    try:
+        release_mail.record_open(c, u, t)
+    except Exception as e:
+        print(f"[ReleaseMail] open not recorded: {e}")
+    return Response(_OPEN_GIF, media_type="image/gif", headers={"Cache-Control": "no-store"})
+
 
 @router.get("/admin/release-email/status", dependencies=ADMIN)
 async def release_email_status():
@@ -2913,8 +2966,7 @@ async def release_email_start(request: Request, payload: Dict[str, Any] = Body(.
         raise HTTPException(status_code=400, detail="Choose the app and type the new version number.")
     if not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="The download link must start with https://")
-    # Links in the email point back to this server (for unsubscribing).
-    server = os.environ.get("PUBLIC_SERVER_URL") or str(request.base_url).replace("http://", "https://", 1)
+    server = _email_server(request)
     try:
         return release_mail.start(app, version, str(payload.get("notes") or "").strip()[:2000], url,
                                   server, replace=bool(payload.get("replace")))
@@ -2930,7 +2982,7 @@ def _customer_email_fields(request: Request, payload: Dict[str, Any]):
         raise HTTPException(status_code=400, detail="Write the subject and the message.")
     if url and not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="The link must start with https://")
-    server = os.environ.get("PUBLIC_SERVER_URL") or str(request.base_url).replace("http://", "https://", 1)
+    server = _email_server(request)
     return subject, text, url, server
 
 

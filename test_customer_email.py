@@ -109,6 +109,62 @@ def test_guards(client, monkeypatch):
     assert client.sent == [] and release_mail._state().get("campaign") is None
 
 
+def pixel(message):
+    import html
+    import re
+    return html.unescape(re.search(r'<img src="([^"]+)"', message["body"]).group(1)).split("/api/v1", 1)[1]
+
+
+def test_history_and_opens(client):
+    client.post("/api/v1/admin/customer-email/test", json=MSG)
+    assert "<img" not in client.sent.pop()["body"]  # the admin's test never counts as an open
+    client.post("/api/v1/admin/customer-email/start", json=MSG)
+    wait_done()
+    listed = client.get("/api/v1/admin/sent-emails").json()
+    assert len(listed) == 1 and (listed[0]["sent"], listed[0]["opened"], listed[0]["tracked"]) == (2, 0, True)
+    url = "/api/v1" + pixel(next(m for m in client.sent if m["to"] == "a@example.com"))
+    forged = client.get(url[:-4] + "0000")
+    assert forged.status_code == 200 and client.get("/api/v1/admin/sent-emails").json()[0]["opened"] == 0
+    assert client.get("/api/v1/email/open.gif?c=x&u=u1&t=\u00e9").status_code == 200
+    r = client.get(url)
+    assert r.headers["content-type"] == "image/gif" and r.headers["cache-control"] == "no-store"
+    client.get(url)  # opened twice: counted once
+    d = client.get("/api/v1/admin/sent-emails/" + listed[0]["id"]).json()
+    who = {p["email"]: p for p in d["people"]}
+    assert d["opened"] == 1 and who["a@example.com"]["openedAt"] and who["a@example.com"]["name"] == "Ann Lee"
+    assert who["b@example.com"]["openedAt"] is None
+    # A second email keeps the first one, with its opens.
+    client.post("/api/v1/admin/customer-email/start", json={**MSG, "subject": "Second"})
+    wait_done()
+    listed = client.get("/api/v1/admin/sent-emails").json()
+    assert [(m["label"], m["opened"]) for m in listed] == [("Second", 0), ("Card payments Bcc: x@example.com", 1)]
+    assert client.get("/api/v1/admin/sent-emails/nope").status_code == 404
+
+
+def test_email_from_before_the_history_is_kept(client):
+    release_mail._write_setting("release_mail", {"campaign": {
+        "kind": "message", "subject": "Old one", "text": "Hi", "url": "", "server": "https://x",
+        "createdAt": "2026-12-24T22:50:15+00:00", "sent": ["a@example.com", "b@example.com"], "failed": ["b@example.com"]}})
+    m = client.get("/api/v1/admin/sent-emails").json()[0]
+    assert (m["label"], m["sent"], m["failed"], m["tracked"]) == ("Old one", 1, 1, False)
+    client.post("/api/v1/admin/customer-email/start", json=MSG)
+    wait_done()
+    assert [x["label"] for x in client.get("/api/v1/admin/sent-emails").json()][1] == "Old one"
+    assert len(client.get("/api/v1/admin/sent-emails/" + m["id"]).json()["people"]) == 2
+
+
+def test_history_is_admin_only(client):
+    client.app.dependency_overrides.clear()
+    assert client.get("/api/v1/admin/sent-emails").status_code in (401, 403)
+    assert client.get("/api/v1/admin/sent-emails/x").status_code in (401, 403)
+
+
+def test_links_avoid_onrender(client):
+    client.post("https://any.onrender.com/api/v1/admin/customer-email/start", json=MSG)
+    wait_done()
+    assert "https://api.easecreativesuite.com/api/v1/email/unsubscribe" in client.sent[0]["plain"]
+
+
 def test_version_email_still_works(client):
     r = client.post("/api/v1/admin/release-email/start",
                     json={"app": "Ease Select", "version": "9.9", "notes": "Faster", "url": "https://easecreativesuite.com/"})
