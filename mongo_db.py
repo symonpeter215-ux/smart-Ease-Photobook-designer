@@ -10,6 +10,7 @@ Mirrors SQLite data to/from MongoDB collections:
 
 import os
 import sqlite3
+import threading
 from typing import Optional, Dict, Any, List
 
 try:
@@ -21,6 +22,11 @@ except ImportError:
     ReplaceOne = None
 
 _client: Optional[Any] = None
+
+# What MongoDB already has from this server: {table: {id: row values}}. Only rows that differ are sent.
+# (Sending every row each time took 4-15 seconds and held up every app and the console.)
+_sent: Dict[str, Dict[str, tuple]] = {}
+_sync_lock = threading.Lock()
 
 def get_mongo_uri() -> Optional[str]:
     return os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or os.environ.get("DATABASE_URL")
@@ -74,13 +80,20 @@ def is_mongo_connected() -> Dict[str, Any]:
         return {"configured": True, "connected": False, "status": f"Connection failed: {e}"}
 
 def sync_sqlite_to_mongo(conn: sqlite3.Connection):
-    """Upsert all SQLite records into MongoDB."""
+    """Save every new or changed SQLite record in MongoDB."""
     db = get_mongo_db()
     if db is None or ReplaceOne is None:
         return
+    with _sync_lock:
+        _send_changes(conn, db)
+
+def _send_changes(conn: sqlite3.Connection, db):
     try:
         tables = ["packages", "users", "subscriptions", "transactions", "user_logins"]
+        total = 0
         for table in tables:
+            sent = _sent.setdefault(table, {})
+            changed = {}
             cursor = conn.cursor()
             cursor.execute(f"SELECT * FROM {table}")
             rows = cursor.fetchall()
@@ -91,14 +104,18 @@ def sync_sqlite_to_mongo(conn: sqlite3.Connection):
             for row in rows:
                 doc = dict(row)
                 row_id = doc.get("id")
-                if not row_id:
+                if not row_id or sent.get(row_id) == tuple(row):
                     continue
+                changed[row_id] = tuple(row)
                 doc["_id"] = row_id
                 ops.append(ReplaceOne({"_id": row_id}, doc, upsert=True))
             
             if ops:
                 db[table].bulk_write(ops, ordered=False)
-        print("[MongoDB] Successfully synchronized local state to MongoDB cloud.")
+                sent.update(changed)  # only after MongoDB accepted them, so a failed save is tried again
+                total += len(changed)
+        if total:
+            print(f"[MongoDB] saved {total} changed records")
     except Exception as e:
         print(f"[MongoDB] sync_sqlite_to_mongo error: {e}")
 

@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Ease Admin">
-  <link rel="stylesheet" href="/static/styles.css?v=3.3">
+  <link rel="stylesheet" href="/static/styles.css?v=3.4">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -68,6 +68,14 @@
 
     <!-- Main Content Area -->
     <main class="main-body">
+
+      <div class="pay-alert" id="payAlert" role="alert" hidden>
+        <div><strong>Card payments are not working</strong><div id="payAlertText"></div></div>
+        <div class="flex-gap">
+          <a class="btn btn-secondary btn-sm" href="https://partners.livepay.me/" target="_blank" rel="noopener">Open LivePay</a>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPayFixed">It's fixed</button>
+        </div>
+      </div>
 
       <!-- ============================================== -->
       <!-- TAB 1: DASHBOARD                               -->
@@ -130,9 +138,19 @@
           </div>
         </div>
 
+        <div class="card mt-20">
+          <div class="card-header"><h2 class="card-title">Online now <span class="text-muted" id="onlineCount"></span></h2></div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Customer</th><th>App</th><th>Computer</th><th>Country</th></tr></thead>
+              <tbody id="onlineBody"><tr><td colspan="4" class="text-center text-muted">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="card mt-20" id="cardRecentLogins">
           <div class="card-header flex-between">
-            <h2 class="card-title">Activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;"><span class="pulse-dot"></span> Live</span></h2>
+            <h2 class="card-title">Activity <span class="badge badge-online" id="loginLiveBadge" style="margin-left:8px;">Connecting…</span></h2>
             <button class="btn btn-link btn-sm" id="btnViewAllTxns">Payments &rarr;</button>
           </div>
           <div class="table-responsive">
@@ -441,10 +459,10 @@
           <div class="table-responsive">
             <table class="data-table">
               <thead>
-                <tr><th>When</th><th>Customer</th><th>Plan</th><th class="num">Amount</th><th>How</th><th>Status</th></tr>
+                <tr><th>When</th><th>Customer</th><th>Plan</th><th class="num">Amount</th><th>How</th><th>Country</th><th>Status</th></tr>
               </thead>
               <tbody id="allTransactionsTableBody">
-                <tr><td colspan="6" class="text-center text-muted">Loading…</td></tr>
+                <tr><td colspan="7" class="text-center text-muted">Loading…</td></tr>
               </tbody>
             </table>
           </div>
@@ -615,6 +633,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.8"></script>
+  <script src="/static/app.js?v=3.9"></script>
 </body>
 </html>

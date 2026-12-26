@@ -1201,6 +1201,9 @@ section.tab-panel > .card { margin-bottom: 20px; }
 }
 .dash-kpi:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .dash-kpi .kpi-value { font-size: 1.9rem; }
+.pay-alert { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 20px; padding: 14px 18px; border: 1px solid #ef4444; border-radius: 12px; background: rgba(239, 68, 68, 0.12); }
+.pay-alert[hidden] { display: none; }
 .dash-kpi[aria-pressed="true"] { border-color: var(--primary); }
 @media (max-width: 600px) {
   .dash-kpis { grid-template-columns: 1fr 1fr; gap: 10px; }

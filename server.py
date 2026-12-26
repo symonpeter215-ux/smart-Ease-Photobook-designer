@@ -24,6 +24,8 @@ from questionnaire_routes import router as questionnaire_router
 from billing_routes import router as billing_router
 from sign_routes import router as sign_router
 from select_routes import router as select_router
+from console_live import router as console_live_router
+from visitor import CountryMiddleware
 
 # Initialize database
 init_db()
@@ -43,12 +45,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(CountryMiddleware)  # which country a request comes from
+
 # Mount API
 app.include_router(api_router)
 app.include_router(gallery_router)  # Ease Gallery client photo delivery
 app.include_router(questionnaire_router)  # Ease Gallery event questionnaires (clients fill them in by link)
 app.include_router(billing_router)  # Ease Billing receipt sync (keeps the Bunny key off the web app)
 app.include_router(sign_router)  # Ease Sign: contracts clients sign online
+app.include_router(console_live_router)  # Admin console: changes as they happen, LivePay watch
 app.include_router(select_router)  # Ease Select: free-version usage per account (web app)
 
 # Mount static frontend (Subscription & Revenue Manager Admin Console)

@@ -663,21 +663,34 @@ function initDashboard() {
 
 async function loadDashboardData() {
   try {
-    const [mRes, uRes, tRes] = await Promise.all([
-      fetch('/api/v1/dashboard/metrics'),
-      fetch('/api/v1/users'),
-      fetch('/api/v1/transactions')
-    ]);
-    if (!mRes.ok) throw new Error('Failed to fetch dashboard metrics');
-    const m = await mRes.json();
-    if (uRes.ok) state.allUsers = await uRes.json();
-    if (tRes.ok) { state.txns = await tRes.json(); state.txnsLoaded = true; }
+    await Promise.all([refreshUsers(), refreshTxns()]);
+    renderDashboard();
+  } catch (err) {
+    console.error('Dashboard load error:', err);
+  }
+}
 
+async function refreshUsers() {
+  const res = await fetch('/api/v1/users');
+  if (!res.ok) throw new Error('Could not load customers');
+  state.allUsers = await res.json();
+  state.usersLoaded = true;
+}
+async function refreshTxns() {
+  const res = await fetch('/api/v1/transactions');
+  if (!res.ok) throw new Error('Could not load payments');
+  state.txns = await res.json();
+  state.txnsLoaded = true;
+}
+
+function renderDashboard() {
+  if (!state.usersLoaded || !state.txnsLoaded) return;
+  try {
     const users = state.allUsers || [];
     const withPlan = users.filter(u => livePlans(u).length);
     const paying = users.filter(u => paidLivePlans(u).length);
     const freeOnly = withPlan.length - paying.length;
-    const online = users.filter(u => u.is_online);
+    const online = state.online || users.filter(u => u.is_online);
     const newToday = users.filter(u => isTodayUG(u.registered_date));
 
     // Money: only finished, real payments, counted by Uganda date.
@@ -686,7 +699,7 @@ async function loadDashboardData() {
     const monthTotal = real.filter(t => ugMonthKey(t.transaction_date) === thisMonth).reduce((s, t) => s + paidAmount(t), 0);
     const todayTotal = real.filter(t => isTodayUG(t.transaction_date)).reduce((s, t) => s + paidAmount(t), 0);
 
-    setText('kpiTotalUsers', users.length || m.total_registered_users || 0);
+    setText('kpiTotalUsers', users.length);
     setText('kpiNewToday', newToday.length ? `${newToday.length} new today` : '');
     setText('kpiWithPlan', paying.length);
     setText('kpiOnlineNow', `${freeOnly ? `${freeOnly} free · ` : ''}${online.length} online`);
@@ -697,10 +710,11 @@ async function loadDashboardData() {
     renderAttention(newToday);
     renderPlansInUse(withPlan);
     renderOnlineByApp(online);
+    renderOnlineList(online);
     renderActivity();
     loadRevenueChart();
   } catch (err) {
-    console.error('Dashboard load error:', err);
+    console.error('Dashboard error:', err);
   }
 }
 
@@ -783,6 +797,27 @@ function renderOnlineByApp(online) {
     Object.entries(counts).map(([a, n]) => `${escapeHtml(a)} <strong>${n}</strong>`).join(' &middot; ');
 }
 
+// "UG" -> "Uganda"
+const _countryNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch (_) { return null; } })();
+function countryName(code) {
+  if (!code) return '';
+  try { return (_countryNames && _countryNames.of(code)) || code; } catch (_) { return code; }
+}
+
+function renderOnlineList(online) {
+  const body = byId('onlineBody');
+  if (!body) return;
+  openCustomerOnClick(body);
+  setText('onlineCount', online.length ? `(${online.length})` : '');
+  body.innerHTML = online.length ? online.map(u => `
+    <tr data-user="${escapeHtml(u.id)}" class="clickable">
+      <td><strong>${escapeHtml(u.full_name || u.email || 'Customer')}</strong><div class="cell-sub">${escapeHtml(u.email || '')}</div></td>
+      <td>${escapeHtml(appShort(u.last_app) || '-')}</td>
+      <td>${escapeHtml(u.device_hostname || '-')}</td>
+      <td>${escapeHtml(countryName(u.last_country) || '-')}</td>
+    </tr>`).join('') : '<tr><td colspan="4" class="text-center text-muted">Nobody</td></tr>';
+}
+
 // Payments and sign-ins together, newest first.
 function renderActivity(freshIds) {
   const body = byId('activityBody');
@@ -794,14 +829,14 @@ function renderActivity(freshIds) {
     what: isRealPayment(t)
       ? `<span class="badge badge-active">Paid ${fmtUSD(paidAmount(t))}</span>`
       : '<span class="badge badge-blue">Free</span>',
-    details: [t.product_or_package, isRealPayment(t) ? t.payment_provider : 'from the console'].filter(Boolean).map(escapeHtml).join(' &middot; ')
+    details: [t.product_or_package, isRealPayment(t) ? t.payment_provider : 'from the console', countryName(t.country)].filter(Boolean).map(escapeHtml).join(' &middot; ')
   }));
   (state.logins || []).forEach(l => rows.push({
     when: l.login_time, user: l.user_id, fresh: freshIds && freshIds.has(l.id),
     name: l.full_name || l.email || 'Customer',
     what: `Signed in to ${escapeHtml(appShort(l.product) || 'an app')}`,
-    details: [l.device_hostname || 'Unknown computer', String(l.auth_method || '').toLowerCase().includes('google') ? 'Google' : 'Email & password']
-      .map(escapeHtml).join(' &middot; ')
+    details: [l.device_hostname || 'Unknown computer', String(l.auth_method || '').toLowerCase().includes('google') ? 'Google' : 'Email & password', countryName(l.country)]
+      .filter(Boolean).map(escapeHtml).join(' &middot; ')
   }));
   rows.sort((a, b) => ((parseServerTime(b.when) || 0) - (parseServerTime(a.when) || 0)));
   if (!rows.length) {
@@ -901,8 +936,8 @@ function renderSvgRevenueChart(dailyData) {
 // 2. USER MANAGEMENT
 // ==========================================
 function initUsers() {
-  byId('userSearchInput')?.addEventListener('input', debounce(loadUsersData, 250));
-  byId('filterShow')?.addEventListener('change', loadUsersData);
+  byId('userSearchInput')?.addEventListener('input', debounce(showUsers, 150));
+  byId('filterShow')?.addEventListener('change', showUsers);
   byId('btnExportUsersCsv')?.addEventListener('click', () => {
     window.location.href = '/api/v1/export/users.csv';
   });
@@ -921,16 +956,21 @@ const SHOW_FILTERS = {
 };
 
 async function loadUsersData() {
-  const search = byId('userSearchInput')?.value || '';
-  const show = byId('filterShow')?.value || 'all';
+  if (state.usersLoaded && state.txnsLoaded) showUsers();  // what we have, at once; then the latest
   try {
-    const [res] = await Promise.all([fetch(`/api/v1/users?${new URLSearchParams({ search })}`), ensureTxns()]);
-    if (!res.ok) throw new Error('Failed to load customers');
-    state.users = await res.json();
-    renderUsersTable(state.users.filter(SHOW_FILTERS[show] || SHOW_FILTERS.all));
+    await Promise.all([refreshUsers(), ensureTxns()]);
+    showUsers();
   } catch (err) {
     console.error('Users load error:', err);
   }
+}
+
+function showUsers() {
+  const search = (byId('userSearchInput')?.value || '').trim().toLowerCase();
+  const show = byId('filterShow')?.value || 'all';
+  state.users = (state.allUsers || []).filter(u => !search
+    || [u.full_name, u.email, u.smart_ease_account_id].some(v => String(v || '').toLowerCase().includes(search)));
+  renderUsersTable(state.users.filter(SHOW_FILTERS[show] || SHOW_FILTERS.all));
 }
 
 function renderUsersTable(users) {
@@ -1294,11 +1334,9 @@ function initRevenue() {
 
 // Earnings are worked out from the payments themselves: only finished, real payments count as money.
 async function loadRevenueData() {
+  if (state.txnsLoaded) renderEarnings();  // what we have, at once; then the latest
   try {
-    const res = await fetch('/api/v1/transactions');
-    if (!res.ok) throw new Error('Could not load payments');
-    state.txns = await res.json();
-    state.txnsLoaded = true;
+    await refreshTxns();
   } catch (err) {
     console.error('Earnings error:', err);
   }
@@ -1368,8 +1406,9 @@ function renderEarnings() {
       <td>${escapeHtml(t.product_or_package || '-')}</td>
       <td class="num"><strong>${txnKind(t) === 'free' ? 'Free' : fmtUSD(txnKind(t) === 'paid' ? paidAmount(t) : t.amount)}</strong></td>
       <td>${escapeHtml(txnKind(t) === 'free' ? 'Console' : (t.payment_provider === 'Manual' ? 'Cash / bank' : (t.payment_provider || '-')))}</td>
+      <td>${escapeHtml(countryName(t.country || t.customer_country) || '-')}</td>
       <td>${paymentBadge(t)}</td>
-    </tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted">None</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="7" class="text-center text-muted">None</td></tr>';
 }
 
 // ==========================================
@@ -1731,20 +1770,98 @@ if (typeof openUserDetail === 'function') {
   };
 }
 
+// ---- Live: one open request; the server looks every second and answers when something changes ----
+const live = { run: 0, last: 0, snap: null };
+
+function notifyAdmin(title, body) {
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body });
+  } catch (_) {}
+}
+
+function showLiveBadge(on) {
+  const badge = byId('loginLiveBadge');
+  if (!badge) return;
+  badge.className = `badge ${on ? 'badge-online' : 'badge-warning'}`;
+  badge.innerHTML = on ? '<span class="pulse-dot"></span> Live' : 'Reconnecting…';
+}
+
+function showPayAlert(lp) {
+  const box = byId('payAlert');
+  if (!box || !lp) return;
+  if (lp.down && box.hidden && live.snap) notifyAdmin('Card payments are not working', lp.problem);
+  setText('payAlertText', lp.down ? `${lp.problem} · since ${fmtWhen(lp.since)}` : '');
+  box.hidden = !lp.down;
+}
+
+async function applyLive(snap) {
+  const old = live.snap;
+  showPayAlert(snap.livepay);
+  state.online = snap.online;
+  if (!old) { live.snap = snap; renderDashboard(); renderOnlineList(snap.online); renderOnlineByApp(snap.online); return; }
+  const changed = Object.keys(snap.parts).filter(k => snap.parts[k] !== old.parts[k]);
+  const jobs = [];
+  if (changed.includes('payments')) {
+    const before = new Set((state.txns || []).filter(isRealPayment).map(t => t.id));
+    const known = state.txnsLoaded;
+    jobs.push(refreshTxns().then(() => {
+      if (!known) return;
+      state.txns.filter(t => isRealPayment(t) && !before.has(t.id)).slice(0, 3).forEach(t => {
+        const text = `${t.customer_name || t.customer_email || 'A customer'} paid ${fmtUSD(paidAmount(t))} for ${t.product_or_package || 'a plan'}`;
+        showToast(escapeHtml(text), 'success');
+        notifyAdmin('New payment', text);
+      });
+    }));
+  }
+  if (changed.includes('customers') || changed.includes('plans')) jobs.push(refreshUsers());
+  if (changed.includes('logins')) jobs.push(loadRecentLogins());
+  await Promise.all(jobs);  // if one fails, the old version is kept, so it is asked for again
+  live.snap = snap;
+  const now = new Set(snap.online.map(u => u.id));
+  (state.allUsers || []).forEach(u => { u.is_online = now.has(u.id); });
+  if (state.currentTab === 'dashboard') renderDashboard();
+  else if (state.currentTab === 'users') showUsers();
+  else if (state.currentTab === 'revenue' && changed.includes('payments')) renderEarnings();
+  else if (state.currentTab === 'subscriptions' && changed.includes('plans')) loadSubscriptionsData();
+}
+
+async function startLive() {
+  const run = ++live.run;  // a newer loop replaces this one
+  let wait = 1000;
+  while (run === live.run) {
+    try {
+      const res = await fetch(`/api/v1/admin/live?v=${live.snap ? live.snap.version : ''}`);
+      if (run !== live.run) return;
+      if (res.status === 401 || res.status === 403) return;  // signed out: the sign-in form is showing
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const snap = await res.json();
+      live.last = Date.now();
+      showLiveBadge(true);
+      if (!live.snap || snap.version !== live.snap.version) await applyLive(snap);
+      wait = 1000;
+    } catch (err) {
+      if (run !== live.run) return;
+      showLiveBadge(false);
+      await new Promise(r => setTimeout(r, wait));
+      wait = Math.min(wait * 2, 30000);
+    }
+  }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   try {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
   } catch (e) {}
   loadRecentLogins();
-  setInterval(loadRecentLogins, 10000); // poll every 10s for new sign-ins
-  // Keep the dashboard figures (online now, sign-ins, earnings) current while it is on screen.
-  setInterval(() => {
-    if (!document.hidden && state.currentTab === 'dashboard') loadDashboardData();
-  }, 60000);
+  startLive();
+  byId('btnPayFixed')?.addEventListener('click', async () => {
+    const res = await fetch('/api/v1/admin/livepay/fixed', { method: 'POST' });
+    if (res.ok) byId('payAlert').hidden = true;
+  });
   // Coming back to the console (e.g. from another app on the phone) shows the latest at once.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
-    loadRecentLogins();
-    if (state.currentTab === 'dashboard') loadDashboardData();
+    if (!live.last || Date.now() - live.last < 40000) return;  // still connected: nothing was missed
+    startLive();
   });
 });

@@ -39,6 +39,8 @@ from devices import (
     MAX_DEVICES, STALE_DAYS,
 )
 
+import livepay_watch
+from visitor import current_country
 from license_signing import with_signature, public_key as license_public_key
 
 router = APIRouter(prefix="/api/v1")
@@ -165,7 +167,7 @@ def fmt_money(val: float) -> float:
 # ==========================================
 
 @router.get("/dashboard/metrics", dependencies=ADMIN)
-async def get_dashboard_metrics():
+def get_dashboard_metrics():
     recalculate_all_subscription_statuses()
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -434,7 +436,7 @@ async def get_dashboard_chart(year: int = Query(default=None), month: int = Quer
 # ==========================================
 
 @router.get("/users", dependencies=ADMIN)
-async def get_users(
+def get_users(
     search: Optional[str] = Query(default=None),
     product: Optional[str] = Query(default="all"),
     status: Optional[str] = Query(default="all"),
@@ -754,7 +756,7 @@ async def get_users(
     return results
 
 @router.get("/users/{user_id}", dependencies=ADMIN)
-async def get_user_detail(user_id: str):
+def get_user_detail(user_id: str):
     conn = get_db_connection()
     cursor = conn.cursor()
 
@@ -961,7 +963,7 @@ async def update_package(package_id: str, payload: Dict[str, Any] = Body(...)):
 # ==========================================
 
 @router.get("/subscriptions", dependencies=ADMIN)
-async def get_subscriptions(
+def get_subscriptions(
     status_filter: Optional[str] = Query(default=None),
     access_type_filter: Optional[str] = Query(default=None)
 ):
@@ -1295,7 +1297,7 @@ async def get_monthly_revenue(
     }
 
 @router.get("/transactions", dependencies=ADMIN)
-async def get_transactions(
+def get_transactions(
     status: Optional[str] = Query(default=None),
     provider: Optional[str] = Query(default=None)
 ):
@@ -1303,7 +1305,8 @@ async def get_transactions(
     cursor = conn.cursor()
 
     query = """
-        SELECT t.*, u.full_name as customer_name, u.email as customer_email, u.smart_ease_account_id
+        SELECT t.*, u.full_name as customer_name, u.email as customer_email, u.smart_ease_account_id,
+               u.last_country as customer_country
         FROM transactions t
         LEFT JOIN users u ON t.user_id = u.id
         WHERE 1=1
@@ -1706,11 +1709,11 @@ async def card_checkout(payload: Dict[str, Any] = Body(...), user: Dict[str, Any
                     id, transaction_date, user_id, package_id, product_or_package,
                     amount, refund_amount, fee_amount, net_amount, currency,
                     payment_status, payment_provider, transaction_reference, is_verified, notes, created_at,
-                    access_days
-                ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, 'USD', 'Pending', 'LivePay Card', ?, 0, ?, ?, ?)
+                    access_days, country
+                ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, ?, 'USD', 'Pending', 'LivePay Card', ?, 0, ?, ?, ?, ?)
             """, (
                 f"TXN-{uuid.uuid4().hex[:8].upper()}", now_iso, user["id"], pkg["id"], pkg["name"],
-                amount, amount, tx_ref, f"Card checkout started ({option['label']})", now_iso, access_days,
+                amount, amount, tx_ref, f"Card checkout started ({option['label']})", now_iso, access_days, current_country(),
             ))
         sync_sqlite_to_mongo(conn)
 
@@ -1722,7 +1725,9 @@ async def card_checkout(payload: Dict[str, Any] = Body(...), user: Dict[str, Any
             )
         except HTTPException as e:
             _mark_failed(conn, tx_ref, f"Checkout could not be created: {getattr(e, 'provider_answer', None) or e.detail}")
+            livepay_watch.checkout_failed(getattr(e, "provider_status", e.status_code), str(e.detail), user["id"])
             raise
+        livepay_watch.checkout_worked()
 
         return {
             "success": True,
@@ -3486,7 +3491,7 @@ async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
 
 
 @router.get("/users/{user_id}/devices", dependencies=ADMIN)
-async def admin_list_devices(user_id: str):
+def admin_list_devices(user_id: str):
     """Computers this account is used on (the two-computer limit), most recent first."""
     return {"max": MAX_DEVICES, "staleDays": STALE_DAYS, "devices": list_devices(user_id, include_stale=True)}
 
@@ -3565,7 +3570,7 @@ async def api_record_login(payload: Dict[str, Any] = Body(...), user: Dict[str, 
         }
 
 @router.get("/logins/recent", dependencies=ADMIN)
-async def api_get_recent_logins(limit: int = Query(default=30)):
+def api_get_recent_logins(limit: int = Query(default=30)):
     """
     Returns the real-time stream of latest logins for Subscription Manager.
     """
@@ -3578,7 +3583,7 @@ async def api_get_recent_logins(limit: int = Query(default=30)):
     }
 
 @router.get("/users/{user_id}/logins", dependencies=ADMIN)
-async def api_get_user_logins(user_id: str, limit: int = Query(default=20)):
+def api_get_user_logins(user_id: str, limit: int = Query(default=20)):
     """
     Returns the login history for a specific customer.
     """

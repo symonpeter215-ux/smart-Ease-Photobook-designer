@@ -11,6 +11,7 @@ import hmac
 import os
 import secrets
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -93,6 +94,11 @@ def create_session(user_id: str, email: str) -> str:
     return token
 
 
+# The console asks often, so an admin's session is looked up in the database at most once a minute.
+_admin_sessions: Dict[str, Any] = {}
+ADMIN_SESSION_SECONDS = 60
+
+
 def _load_session(token: str) -> Optional[Dict[str, Any]]:
     sid = _hash_token(token)
     db = get_mongo_db()
@@ -116,6 +122,7 @@ def _load_session(token: str) -> Optional[Dict[str, Any]]:
 
 def delete_session(token: str):
     sid = _hash_token(token)
+    _admin_sessions.pop(sid, None)
     db = get_mongo_db()
     if db is not None:
         db["sessions"].delete_one({"_id": sid})
@@ -129,6 +136,7 @@ def delete_session(token: str):
 
 def delete_user_sessions(user_id: str):
     """Signs the account out everywhere (used after a password reset)."""
+    _admin_sessions.clear()
     db = get_mongo_db()
     if db is not None:
         db["sessions"].delete_many({"user_id": user_id})
@@ -174,9 +182,16 @@ async def require_user(authorization: Optional[str] = Header(default=None)) -> D
 
 async def require_admin(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     """FastAPI dependency: only accounts listed in ADMIN_EMAILS may use admin endpoints."""
+    sid = _hash_token(_bearer(authorization))
+    kept = _admin_sessions.get(sid)
+    if kept and kept[0] > time.monotonic():
+        return dict(kept[1])
     user = await require_user(authorization)
     if (user.get("email") or "").lower() not in ADMIN_EMAILS:
         raise HTTPException(status_code=403, detail="Administrator access required.")
+    if len(_admin_sessions) > 50:
+        _admin_sessions.clear()
+    _admin_sessions[sid] = (time.monotonic() + ADMIN_SESSION_SECONDS, dict(user))
     return user
 
 
@@ -222,12 +237,18 @@ async def livepay_create_card_checkout(reference: str, amount: float, email: str
     }
     if return_url:
         body["return_url"] = return_url
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(
-            f"{LIVEPAY_BASE_URL}/card-collection",
-            json=body,
-            headers={"Authorization": f"Bearer {LIVEPAY_API_KEY}", "Content-Type": "application/json"},
-        )
+    try:
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            resp = await client.post(
+                f"{LIVEPAY_BASE_URL}/card-collection",
+                json=body,
+                headers={"Authorization": f"Bearer {LIVEPAY_API_KEY}", "Content-Type": "application/json"},
+            )
+    except httpx.HTTPError as e:
+        err = HTTPException(status_code=400, detail="Card payments are not answering right now. Please try again in a few minutes.")
+        err.provider_answer = f"LivePay did not answer ({type(e).__name__})"
+        err.provider_status = 0
+        raise err
     try:
         data = resp.json()
     except Exception:
@@ -237,6 +258,7 @@ async def livepay_create_card_checkout(reference: str, amount: float, email: str
         # 400, not 502: Ease Sync takes 502 for "server starting up" and repeats the request for over a minute.
         err = HTTPException(status_code=400, detail=data.get("error") or data.get("message") or "Could not start card checkout. Please try again.")
         err.provider_answer = f"LivePay HTTP {resp.status_code}: {' '.join(str(data).split())[:300]}"  # for the payment's notes
+        err.provider_status = resp.status_code
         raise err
     return data
 

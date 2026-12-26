@@ -9,6 +9,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any, Tuple
 from mongo_db import sync_mongo_to_sqlite, sync_sqlite_to_mongo
+from visitor import current_country
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "subscription_manager.db")
 
@@ -777,7 +778,7 @@ def recalculate_all_subscription_statuses(conn: Optional[sqlite3.Connection] = N
 
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT s.id, s.expiry_date, s.billing_interval, s.payment_status,
+        SELECT s.id, s.status, s.expiry_date, s.billing_interval, s.payment_status,
                s.cancellation_date, p.billing_type
         FROM subscriptions s
         LEFT JOIN packages p ON s.package_id = p.id
@@ -826,14 +827,16 @@ def recalculate_all_subscription_statuses(conn: Optional[sqlite3.Connection] = N
             except Exception:
                 status = "Active"
 
-        updates.append((status, now.isoformat(), sub_id))
+        if status != r["status"]:
+            updates.append((status, now.isoformat(), sub_id))
 
-    with conn:
-        conn.executemany("""
-            UPDATE subscriptions
-            SET status = ?, updated_at = ?
-            WHERE id = ?
-        """, updates)
+    if updates:
+        with conn:
+            conn.executemany("""
+                UPDATE subscriptions
+                SET status = ?, updated_at = ?
+                WHERE id = ?
+            """, updates)
 
     sync_sqlite_to_mongo(conn)
 
@@ -862,6 +865,8 @@ def migrate_presence_columns(conn: sqlite3.Connection):
             conn.execute("ALTER TABLE users ADD COLUMN app_version TEXT DEFAULT 'v2.4'")
         if "offline_lease_until" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN offline_lease_until TEXT")
+        if "last_country" not in cols:  # two letters, e.g. UG (see visitor.py)
+            conn.execute("ALTER TABLE users ADD COLUMN last_country TEXT")
 
     # If all last_seen are NULL, seed realistic states for default users
     cursor.execute("SELECT COUNT(*) as cnt FROM users WHERE last_seen IS NOT NULL")
@@ -922,6 +927,12 @@ def migrate_user_auth_columns(conn: sqlite3.Connection):
     if "access_days" not in tx_cols:
         with conn:
             conn.execute("ALTER TABLE transactions ADD COLUMN access_days INTEGER")
+    if "country" not in tx_cols:  # where the customer was when they opened the payment page
+        with conn:
+            conn.execute("ALTER TABLE transactions ADD COLUMN country TEXT")
+    if "country" not in {r["name"] for r in conn.execute("PRAGMA table_info(user_logins)")}:
+        with conn:
+            conn.execute("ALTER TABLE user_logins ADD COLUMN country TEXT")
 
 def record_presence_heartbeat(
     account_id: str,
@@ -958,9 +969,10 @@ def record_presence_heartbeat(
         conn.execute("""
             UPDATE users
             SET last_seen = ?, last_ip = ?, last_app = ?, connection_mode = ?,
-                device_hostname = COALESCE(?, device_hostname), app_version = ?, updated_at = ?
+                device_hostname = COALESCE(?, device_hostname), app_version = ?, updated_at = ?,
+                last_country = COALESCE(?, last_country)
             WHERE id = ?
-        """, (now_iso, ip_address, prod_label, actual_mode, device_hostname, app_version, now_iso, user["id"]))
+        """, (now_iso, ip_address, prod_label, actual_mode, device_hostname, app_version, now_iso, current_country(), user["id"]))
 
         conn.execute("""
             INSERT INTO user_presence_logs (
@@ -976,6 +988,7 @@ def record_presence_heartbeat(
             mdb["users"].update_one({"_id": user["id"]}, {"$set": {
                 "last_seen": now_iso, "last_ip": ip_address, "last_app": prod_label,
                 "connection_mode": actual_mode, "app_version": app_version, "updated_at": now_iso,
+                **({"last_country": current_country()} if current_country() else {}),
             }})
     except Exception as e:
         print(f"[MongoDB] presence update error: {e}")
@@ -1167,19 +1180,21 @@ def record_user_login(
     conn.execute("""
         INSERT INTO user_logins (
             id, user_id, email, full_name, product, device_hostname,
-            ip_address, auth_method, login_time, status, alert_dispatched, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ip_address, auth_method, login_time, status, alert_dispatched, created_at, country
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         login_id, user_id, email.lower(), full_name, product,
         device_hostname or "Desktop", ip_address or "127.0.0.1",
-        auth_method, now_iso, status, alerted, now_iso
+        auth_method, now_iso, status, alerted, now_iso, current_country()
     ))
 
     if user_id:
         try:
             cursor.execute("SELECT id FROM users WHERE id = ?", (user_id,))
             if cursor.fetchone():
-                conn.execute("UPDATE users SET last_seen = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, user_id))
+                conn.execute("UPDATE users SET last_seen = ?, last_app = ?, device_hostname = COALESCE(?, device_hostname), "
+                             "last_country = COALESCE(?, last_country), updated_at = ? WHERE id = ?",
+                             (now_iso, product, device_hostname, current_country(), now_iso, user_id))
                 conn.execute("""
                     INSERT INTO user_presence_logs (user_id, account_id, event_type, connection_mode, source_app, device_hostname, ip_address, created_at)
                     VALUES (?, ?, 'login', 'online', ?, ?, ?, ?)
@@ -1207,7 +1222,8 @@ def record_user_login(
                 "login_time": now_iso,
                 "status": status,
                 "alert_dispatched": alerted,
-                "created_at": now_iso
+                "created_at": now_iso,
+                "country": current_country()
             }
             db["user_logins"].replace_one({"_id": login_id}, doc, upsert=True)
             if user_id:
