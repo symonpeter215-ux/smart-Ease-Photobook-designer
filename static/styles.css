@@ -1201,6 +1201,7 @@ section.tab-panel > .card { margin-bottom: 20px; }
 }
 .dash-kpi:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .dash-kpi .kpi-value { font-size: 1.9rem; }
+.dash-kpi[aria-pressed="true"] { border-color: var(--primary); }
 @media (max-width: 600px) {
   .dash-kpis { grid-template-columns: 1fr 1fr; gap: 10px; }
   .dash-kpi { padding: 12px 14px; }

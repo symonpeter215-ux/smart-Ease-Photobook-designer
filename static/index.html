@@ -13,7 +13,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Ease Admin">
-  <link rel="stylesheet" href="/static/styles.css?v=3.2">
+  <link rel="stylesheet" href="/static/styles.css?v=3.3">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -381,6 +381,11 @@
           </div>
           <div class="card-body">
             <div class="kpi-grid dash-kpis">
+              <button type="button" class="kpi-card dash-kpi" id="earnAllTimeCard" aria-pressed="false">
+                <span class="kpi-label">All time</span>
+                <span class="kpi-value text-teal" id="earnAllTime">-</span>
+                <span class="kpi-hint" id="earnAllTimeHint">&nbsp;</span>
+              </button>
               <div class="kpi-card dash-kpi">
                 <span class="kpi-label">Received</span>
                 <span class="kpi-value text-teal" id="earnTotal">-</span>
@@ -610,6 +615,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.7"></script>
+  <script src="/static/app.js?v=3.8"></script>
 </body>
 </html>

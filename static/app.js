@@ -560,8 +560,12 @@ function isFreeGrant(t) {
 function paidAmount(t) {
   return Math.max(0, (Number(t.amount) || 0) - (Number(t.refund_amount) || 0));
 }
+// Left over from when the system was built: demo Stripe charges and the old test card form. No money came in.
+function isSamplePayment(t) {
+  return /^(ch_3Pz|CARD-)/.test(String(t.transaction_reference || ''));
+}
 function isRealPayment(t) {
-  return t.payment_status === 'Verified' && Number(t.is_verified ?? 1) === 1 && !isFreeGrant(t) && paidAmount(t) > 0;
+  return t.payment_status === 'Verified' && !isSamplePayment(t) &&Number(t.is_verified ?? 1) === 1 && !isFreeGrant(t) && paidAmount(t) > 0;
 }
 // A live plan the customer actually paid for (free access from the console has amount_paid 0).
 function paidLivePlans(u) {
@@ -688,7 +692,7 @@ async function loadDashboardData() {
     setText('kpiOnlineNow', `${freeOnly ? `${freeOnly} free · ` : ''}${online.length} online`);
     setText('kpiExpiringSoon', users.filter(u => planSummary(u).status === 'soon').length);
     setText('kpiMonthEarnings', fmtUSD(monthTotal));
-    setText('kpiTodayEarnings', `Today: ${fmtUSD(todayTotal)}`);
+    setText('kpiTodayEarnings', `Today: ${fmtUSD(todayTotal)} · All time: ${fmtUSD(real.reduce((s, t) => s + paidAmount(t), 0))}`);
 
     renderAttention(newToday);
     renderPlansInUse(withPlan);
@@ -972,6 +976,7 @@ function getStatusBadge(status) {
 
 function paymentBadge(t) {
   const status = t.payment_status;
+  if (isSamplePayment(t)) return '<span class="badge badge-neutral">Test</span>';
   if (isFreeGrant(t) && status === 'Verified') return '<span class="badge badge-blue">Free</span>';
   if (Number(t.refund_amount) > 0 && paidAmount(t) === 0) return '<span class="badge badge-danger">Refunded</span>';
   if (status === 'Verified') return '<span class="badge badge-active">Paid</span>';
@@ -1280,8 +1285,9 @@ function initRevenue() {
   const monthPicker = byId('monthlyMonthPicker');
   if (monthPicker) {
     monthPicker.value = ugDay(new Date()).slice(0, 7);
-    monthPicker.addEventListener('change', renderEarnings);
+    monthPicker.addEventListener('change', () => { state.earnAllTime = false; renderEarnings(); });
   }
+  byId('earnAllTimeCard')?.addEventListener('click', () => { state.earnAllTime = !state.earnAllTime; renderEarnings(); });
   byId('filterTxProvider')?.addEventListener('change', renderEarnings);
   openCustomerOnClick(byId('allTransactionsTableBody'));
 }
@@ -1309,14 +1315,24 @@ function txnKind(t) {
 
 function renderEarnings() {
   const month = byId('monthlyMonthPicker')?.value || ugDay(new Date()).slice(0, 7);
-  const inMonth = (state.txns || []).filter(t => ugMonthKey(t.transaction_date) === month);
+  const allTime = !!state.earnAllTime;  // tapping the "All time" box shows everything; picking a month goes back
+  const inMonth = (state.txns || []).filter(t => allTime || ugMonthKey(t.transaction_date) === month);
+
+  const everPaid = (state.txns || []).filter(isRealPayment);
+  const first = everPaid.map(t => parseServerTime(t.transaction_date)).filter(Boolean).sort((a, b) => a - b)[0];
+  if (state.txnsLoaded) {
+    setText('earnAllTime', fmtUSD(everPaid.reduce((s, t) => s + paidAmount(t), 0)));
+    setText('earnAllTimeHint', first ? `${everPaid.length} payment${everPaid.length === 1 ? '' : 's'} since ${fmtDate(first.toISOString())}` : 'No payments yet');
+  }
+  byId('earnAllTimeCard')?.setAttribute('aria-pressed', String(allTime));
+
   const paid = inMonth.filter(isRealPayment);
   const total = paid.reduce((s, t) => s + paidAmount(t), 0);
   const refunds = inMonth.reduce((s, t) => s + (Number(t.refund_amount) || 0), 0);
-  const label = new Date(`${month}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const label = allTime ? 'all time' : new Date(`${month}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
   setText('earnTotal', fmtUSD(total));
-  setText('earnCount', `${paid.length} payment${paid.length === 1 ? '' : 's'} in ${label}`);
+  setText('earnCount', `${paid.length} payment${paid.length === 1 ? '' : 's'}${allTime ? ', all time' : ` in ${label}`}`);
   setText('earnPayers', new Set(paid.map(t => t.user_id)).size);
   setText('earnRefunds', fmtUSD(refunds));
   setText('earnFree', inMonth.filter(t => txnKind(t) === 'free').length);
@@ -1341,7 +1357,7 @@ function renderEarnings() {
 
   const show = byId('filterTxProvider')?.value || 'paid';
   const names = { paid: 'Paid', pending: 'Not finished', failed: 'Failed', free: 'Free access', all: 'All payments' };
-  setText('earnPaymentsTitle', `${names[show] || 'Payments'} in ${label}`);
+  setText('earnPaymentsTitle', `${names[show] || 'Payments'}${allTime ? ', all time' : ` in ${label}`}`);
   const list = show === 'all' ? inMonth : inMonth.filter(t => txnKind(t) === show);
   const body = byId('allTransactionsTableBody');
   if (!body) return;
