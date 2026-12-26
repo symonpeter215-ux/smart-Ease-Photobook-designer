@@ -1,5 +1,5 @@
 """
-"New version" emails to customers, sent from the admin's connected Gmail.
+"New version" emails to customers, sent from our own address (own_mail) or, until that is ready, the admin's Gmail.
 
 The admin starts a campaign (app, version, what's new, download link) from the console. The server
 sends it in the background to every customer with a confirmed email who hasn't unsubscribed, at most
@@ -12,6 +12,7 @@ link). Only one campaign runs at a time, and both kinds share the daily limit an
 
 Every campaign is kept in a history. Emails carry a tiny picture whose address is signed for that person and
 campaign; when their mail app loads it, the email counts as opened (a guide: some mail apps block or preload it).
+The sender's own Sent folder loads them too, many at once; such bursts are not counted (_without_bursts).
 """
 
 import hashlib
@@ -27,8 +28,10 @@ from typing import Any, Dict, List, Optional
 from database import get_db_connection
 from mongo_db import get_mongo_db
 import gmail_sender
+import own_mail
 
-DAILY_LIMIT = 450
+DAILY_LIMIT = 450  # from Gmail; own_mail has its own
+BURST_SECONDS, BURST_PEOPLE = 10, 5
 _STATE_KEY = "release_mail"
 _SECRET_KEY = "release_mail_secret"
 _lock = threading.Lock()
@@ -90,6 +93,22 @@ def _today() -> str:
 
 def _sent_today(state: Dict[str, Any]) -> int:
     return int(state.get("day_count", 0)) if state.get("day") == _today() else 0
+
+
+# ---------- Who sends ----------
+
+def can_send() -> bool:
+    return own_mail.is_ready() or gmail_sender.is_configured()
+
+
+def daily_limit() -> int:
+    return own_mail.DAILY_LIMIT if own_mail.is_ready() else DAILY_LIMIT
+
+
+def _deliver(to: str, subject: str, plain: str, body: str, unsub: str) -> bool:
+    if own_mail.is_ready():
+        return own_mail.send(to, subject, plain, body)
+    return gmail_sender.send(to, subject, plain, body, headers={"List-Unsubscribe": f"<{unsub}>"})
 
 
 # ---------- Recipients and unsubscribe ----------
@@ -216,7 +235,18 @@ def _opens() -> Dict[str, Dict[str, str]]:
     out: Dict[str, Dict[str, str]] = {}
     for cid, uid, at in rows:
         out.setdefault(cid, {})[uid] = at
-    return out
+    return {cid: _without_bursts(people) for cid, people in out.items()}
+
+
+def _without_bursts(people: Dict[str, str]) -> Dict[str, str]:
+    """Leaves out opens by many customers within seconds: that is one person or program loading all the copies."""
+    order = sorted((datetime.fromisoformat(at).timestamp(), uid) for uid, at in people.items())
+    burst = set()
+    for i in range(len(order) - BURST_PEOPLE + 1):
+        group = order[i:i + BURST_PEOPLE]
+        if group[-1][0] - group[0][0] <= BURST_SECONDS:
+            burst.update(uid for _, uid in group)
+    return {uid: at for uid, at in people.items() if uid not in burst}
 
 
 def open_token(campaign_id: str, user_id: str) -> str:
@@ -367,9 +397,9 @@ def status() -> Dict[str, Any]:
     campaign = state.get("campaign")
     total = len(recipients())
     out = {
-        "gmailConnected": gmail_sender.is_configured(),
+        "gmailConnected": can_send(),
         "recipients": total,
-        "dailyLimit": DAILY_LIMIT,
+        "dailyLimit": daily_limit(),
         "sentToday": _sent_today(state),
         "sending": _sending["active"],
         "campaign": None,
@@ -379,6 +409,7 @@ def status() -> Dict[str, Any]:
         remaining = sum(1 for p in recipients() if p["email"] not in sent)
         out["campaign"] = {k: campaign.get(k) for k in ("app", "version", "notes", "url", "createdAt")}
         out["campaign"]["label"] = label(campaign)
+        out["campaign"]["problem"] = campaign.get("problem") or ""
         out["campaign"].update(sent=len(sent), failed=len(campaign.get("failed") or []), remaining=remaining)
     return out
 
@@ -393,16 +424,19 @@ def start_message(subject: str, text: str, url: str, server: str, replace: bool 
 
 def send_test(subject: str, text: str, url: str, server: str, to: Dict[str, str]) -> bool:
     """Sends the message to one person only (the admin); starts nothing and counts nobody as emailed."""
-    if not gmail_sender.is_configured():
+    if not can_send():
         raise ValueError("Connect Gmail first; emails are sent from it.")
     campaign = {"kind": "message", "subject": subject, "text": text, "url": url, "server": server.rstrip("/")}
     subject, plain, body, unsub = _message(campaign, to)
-    return gmail_sender.send(to["email"], subject, plain, body, headers={"List-Unsubscribe": f"<{unsub}>"})
+    try:
+        return _deliver(to["email"], subject, plain, body, unsub)
+    except own_mail.MailRefused as e:
+        raise ValueError(str(e))
 
 
 def _start(campaign: Dict[str, Any], replace: bool) -> Dict[str, Any]:
     # Checked before anything is stored, so a refused start never replaces the saved campaign.
-    if not gmail_sender.is_configured():
+    if not can_send():
         raise ValueError("Connect Gmail first; emails are sent from it.")
     if _sending["active"]:
         raise ValueError("Emails are being sent right now. Wait until they finish.")
@@ -425,13 +459,14 @@ def _finished(campaign: Dict[str, Any]) -> bool:
 
 def continue_sending() -> Dict[str, Any]:
     """Starts the background sender for today's allowance (no-op if it is already running)."""
-    if not gmail_sender.is_configured():
+    if not can_send():
         raise ValueError("Connect Gmail first; update emails are sent from it.")
     state = _state()
     if not state.get("campaign"):
         raise ValueError("There is no update email to send.")
-    if _sent_today(state) >= DAILY_LIMIT:
-        raise ValueError(f"Today's limit of {DAILY_LIMIT} emails is reached. Send the rest tomorrow.")
+    limit = daily_limit()
+    if _sent_today(state) >= limit:
+        raise ValueError(f"Today's limit of {limit} emails is reached. Send the rest tomorrow.")
     with _lock:
         if not _sending["active"]:
             _sending["active"] = True
@@ -446,14 +481,19 @@ def _send_worker():
         sent = list(campaign.get("sent") or [])
         failed = list(campaign.get("failed") or [])
         done = set(sent)
+        limit = daily_limit()
+        campaign["problem"] = ""
         if state.get("day") != _today():
             state["day"], state["day_count"] = _today(), 0
         for i, person in enumerate(p for p in recipients() if p["email"] not in done):
-            if state["day_count"] >= DAILY_LIMIT:
+            if state["day_count"] >= limit:
                 break
             subject, plain, body, unsub = _message(campaign, person)
-            ok = gmail_sender.send(person["email"], subject, plain, body,
-                                   headers={"List-Unsubscribe": f"<{unsub}>"})
+            try:
+                ok = _deliver(person["email"], subject, plain, body, unsub)
+            except own_mail.MailRefused as e:  # nobody is marked as emailed; "Send the rest" continues from here
+                campaign["problem"] = str(e)
+                break
             state["day_count"] += 1
             # Each address is tried once per campaign, so a bad address never blocks the rest.
             sent.append(person["email"])
@@ -462,7 +502,7 @@ def _send_worker():
             if i % 10 == 9:
                 campaign.update(sent=sent, failed=failed)
                 _write_setting(_STATE_KEY, state)
-            time.sleep(0.3)  # gentle pace for Gmail
+            time.sleep(0.3)  # gentle pace
         campaign.update(sent=sent, failed=failed)
         _write_setting(_STATE_KEY, state)
         _archive(campaign)

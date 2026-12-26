@@ -155,11 +155,11 @@ async function loadGmailStatus() {
     const res = await fetch('/api/v1/admin/gmail/status');
     if (!res.ok) return;
     const s = await res.json();
-    text.textContent = s.connected
-      ? s.email
-      : 'Not connected';
+    const own = s.own || {};
+    text.textContent = own.ready ? `Sending from ${own.address}`
+      : (s.connected ? `Sending from ${s.email}` : 'Not connected') + (own.problem ? ` · ${own.problem}` : '');
     document.getElementById('btnGmailConnect').textContent = s.connected ? 'Reconnect' : 'Connect Gmail';
-    document.getElementById('btnGmailTest').style.display = s.connected ? '' : 'none';
+    document.getElementById('btnGmailTest').style.display = s.connected || own.ready ? '' : 'none';
     document.getElementById('btnGmailDisconnect').style.display = s.connected ? '' : 'none';
   } catch (_) {
     text.textContent = 'Could not check';
@@ -212,7 +212,7 @@ async function loadReleaseMailStatus() {
     else if (!c) line = `${s.recipients} customers`;
     else if (s.sending) line = `Sending ${escapeHtml(c.label)}: ${c.sent} sent, ${c.remaining} to go…`;
     else if (c.remaining > 0) line = `${escapeHtml(c.label)}: ${c.sent} sent, ${c.remaining} left`
-      + (s.sentToday >= s.dailyLimit ? ` (daily limit, send the rest tomorrow)` : '');
+      + (c.problem ? ` · ${escapeHtml(c.problem)}` : s.sentToday >= s.dailyLimit ? ` (daily limit, send the rest tomorrow)` : '');
     else line = `Last: ${escapeHtml(c.label)}, ${c.sent - c.failed} sent`
       + (c.failed ? `, ${c.failed} failed` : '');
     text.innerHTML = line;
@@ -220,6 +220,7 @@ async function loadReleaseMailStatus() {
     _customerMailCount = s.recipients;
     document.getElementById('customerMailStatus').textContent = s.gmailConnected
       ? `${s.recipients} customers` : 'Connect Gmail first';
+    setText('customerMailLimit', s.dailyLimit);
     document.getElementById('btnReleaseMailContinue').style.display =
       c && !s.sending && c.remaining > 0 && s.sentToday < s.dailyLimit ? '' : 'none';
     loadSentEmails();

@@ -2822,10 +2822,11 @@ async def google_gallery_claim(payload: Dict[str, Any] = Body(...)):
 # ---------- Admin's Gmail as the sender for password reset codes ----------
 
 @router.get("/admin/gmail/status", dependencies=ADMIN)
-async def gmail_status():
+def gmail_status():
     import gmail_sender
+    import own_mail
     cfg = gmail_sender.load_config(force=True)
-    return {"connected": bool(cfg), "email": (cfg or {}).get("email"), "connectedAt": (cfg or {}).get("connected_at"),
+    return {"own": own_mail.state(force=True), "connected": bool(cfg), "email": (cfg or {}).get("email"), "connectedAt": (cfg or {}).get("connected_at"),
             "canRead": bool((cfg or {}).get("can_read"))}
 
 
@@ -2879,8 +2880,19 @@ async def _finish_gmail_connect(code: str, error: str, pending: Dict[str, Any], 
 
 
 @router.post("/admin/gmail/test", dependencies=ADMIN)
-async def gmail_test(admin: Dict[str, Any] = Depends(require_admin)):
+def gmail_test(admin: Dict[str, Any] = Depends(require_admin)):
     import gmail_sender
+    import own_mail
+    if own_mail.is_ready():
+        to = admin.get("email") or ""
+        try:
+            ok = own_mail.send(to, "Your email address works", f"Emails to customers now come from {own_mail.FROM}.",
+                               f"<p>Emails to customers now come from {own_mail.FROM}.</p>")
+        except own_mail.MailRefused as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        if not ok:
+            raise HTTPException(status_code=502, detail="Brevo refused to send.")
+        return {"success": True, "sentTo": to}
     if not gmail_sender.is_configured():
         raise HTTPException(status_code=400, detail="Connect Gmail first.")
     to = admin.get("email") or ""
@@ -2951,7 +2963,7 @@ def email_open(c: str = "", u: str = "", t: str = ""):
 
 
 @router.get("/admin/release-email/status", dependencies=ADMIN)
-async def release_email_status():
+def release_email_status():
     import release_mail
     return release_mail.status()
 
@@ -2987,7 +2999,7 @@ def _customer_email_fields(request: Request, payload: Dict[str, Any]):
 
 
 @router.post("/admin/customer-email/test", dependencies=ADMIN)
-async def customer_email_test(request: Request, payload: Dict[str, Any] = Body(...),
+def customer_email_test(request: Request, payload: Dict[str, Any] = Body(...),
                               admin: Dict[str, Any] = Depends(require_admin)):
     """Sends the message to the signed-in admin only."""
     import release_mail

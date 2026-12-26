@@ -160,7 +160,7 @@
         <div id="gmailCard" class="card settings-card">
           <div class="settings-row">
             <div style="min-width:0;">
-              <h2 class="card-title">Gmail</h2>
+              <h2 class="card-title">Sender</h2>
               <div class="text-hint" id="gmailStatusText">Checking…</div>
             </div>
             <div class="flex-gap">
@@ -185,7 +185,7 @@
             <input id="customerMailSubject" class="text-input" placeholder="Subject" maxlength="150" required>
             <textarea id="customerMailText" class="text-input" rows="9" maxlength="5000" placeholder="Message" required></textarea>
             <input id="customerMailUrl" class="text-input" type="url" placeholder="Button link (optional)" value="https://easecreativesuite.com/">
-            <div class="text-hint">Name and unsubscribe link are added. 450 a day.</div>
+            <div class="text-hint">Name and unsubscribe link are added. <span id="customerMailLimit">450</span> a day.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn btn-secondary btn-sm" id="btnCustomerMailTest" onclick="testCustomerMail()">Test to me</button>
               <button type="submit" class="btn btn-primary btn-sm">Send to all</button>
@@ -610,6 +610,6 @@
   <!-- Toast Notification Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=3.6"></script>
+  <script src="/static/app.js?v=3.7"></script>
 </body>
 </html>

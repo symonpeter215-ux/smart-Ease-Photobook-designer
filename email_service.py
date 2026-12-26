@@ -114,11 +114,12 @@ def _send_via_brevo(to: str, subject: str, plain_text: str, html_body: str) -> b
         return False
 
 def can_send_email() -> bool:
-    """True when any channel can deliver mail: Brevo, SMTP, or the admin's connected Gmail."""
+    """True when any channel can deliver mail: Brevo, SMTP, our own address, or the admin's connected Gmail."""
     if is_smtp_configured():
         return True
     import gmail_sender
-    return gmail_sender.is_configured()
+    import own_mail
+    return gmail_sender.is_configured() or own_mail.is_ready()
 
 def send_email(to: str, subject: str, plain_text: str, html_body: str) -> bool:
     """Sends one email synchronously. Returns False (and logs) if email isn't set up or delivery fails."""
@@ -126,6 +127,13 @@ def send_email(to: str, subject: str, plain_text: str, html_body: str) -> bool:
         return _send_via_brevo(to, subject, plain_text, html_body)
     if not is_smtp_configured():
         import gmail_sender
+        import own_mail
+        if own_mail.is_ready():
+            try:
+                if own_mail.send(to, subject, plain_text, html_body):
+                    return True
+            except own_mail.MailRefused as e:
+                print(f"[Email] own address refused, trying Gmail: {e}")
         if gmail_sender.is_configured():
             return gmail_sender.send(to, subject, plain_text, html_body, from_name="Smart Ease")
         print(f"[Email] Email not configured; could not send '{subject}' to {to}")
